@@ -17,6 +17,7 @@ test("edita un texto desde el lienzo y modifica su copia por separado", async ({
     return panel && Math.abs(panel.x - (bounds.x + bounds.width * 320 / 720 + 10)) < 3;
   }).toBe(true);
   const open = () => inspector.getByRole("button",{name:"Editar",exact:true}).click();
+  await open();
   for (const [label,value] of [["Tamaño","250"],["Giro","90"]]) {
     await inspector.getByRole("button",{name:label}).click();
     const start = await inspector.boundingBox();
@@ -58,6 +59,8 @@ test("mantiene las opciones de la pieza dentro del lienzo móvil", async ({page}
   await stage.click({position:{x:bounds.width / 4,y:bounds.height * 195 / 560}});
   const panel = page.getByRole("complementary",{name:"Editar pieza"});
   await expect(panel).toBeInViewport({ratio:1});
+  await expect(page.getByLabel("Contenido de la pieza")).toBeHidden();
+  await panel.getByRole("button",{name:"Editar",exact:true}).click();
   await expect(page.getByLabel("Contenido de la pieza")).toBeVisible();
 });
 
@@ -67,7 +70,7 @@ test.describe("visor en pantalla de alta densidad", () => {
     await page.goto("/disenar");
     const viewer = page.locator(".cup-viewport canvas");
     const capture = async () => (await viewer.screenshot()).toString("base64");
-    await page.getByRole("button",{name:"Ver frente"}).click();
+    await expect(viewer).toBeVisible();
     const before = await capture();
     await page.getByRole("button",{name:/agregar detalles/i}).click();
     await page.getByRole("button",{name:"Franja recta"}).click();
@@ -140,6 +143,7 @@ test("mantiene las herramientas fijas y permite editar y preparar en celular y t
     const before=await viewer.screenshot();
     const headlineY=await page.evaluate(key=>JSON.parse(localStorage.getItem(key)!).headlineY,DRAFT_STORAGE_KEY);
     await page.mouse.click(canvasBox.x+canvasBox.width/4,canvasBox.y+canvasBox.height*(headlineY+24)/560);
+    await page.getByRole("button",{name:"Editar",exact:true}).click();
     await page.getByLabel("Contenido de la pieza").fill("PROMO "+size.width);
     await expect.poll(async()=>!(await viewer.screenshot()).equals(before)).toBe(true);
     await page.getByLabel("Cerrar menú").click();
@@ -178,7 +182,11 @@ test("creates and preserves a local design draft", async ({ page }) => {
   const front = await capture();
   await viewer.dispatchEvent("wheel", {deltaY:-360});
   expect(await capture()).toBe(front);
-  await page.getByRole("button",{name:"Ver dorso"}).click();
+  const cupBounds=(await viewer.boundingBox())!;
+  await page.mouse.move(cupBounds.x+cupBounds.width*.4,cupBounds.y+cupBounds.height*.5);
+  await page.mouse.down();
+  await page.mouse.move(cupBounds.x+cupBounds.width*.7,cupBounds.y+cupBounds.height*.5,{steps:8});
+  await page.mouse.up();
   await expect.poll(async () => (await capture()) !== front).toBe(true);
   await page.getByRole("button", { name: /agregar detalles/i }).click();
   await page.getByRole("button", { name: "Franja en V" }).click();
@@ -497,7 +505,7 @@ test("agrega y edita texto desde un celular por HTTP en la red local",async({pag
   expect(Object.values(saved.pieces)).toEqual(expect.arrayContaining(["Promo Norte","Turno tarde"].map(text=>expect.objectContaining({text}))));
 });
 
-test("al escribir en móvil el campo flota y el área de diseño conserva su tamaño",async({page})=>{
+test("al escribir en móvil el campo permanece dentro del panel y el área de diseño conserva su tamaño",async({page})=>{
   await page.setViewportSize({width:360,height:740});
   await page.goto("/disenar");
   await expect(page.locator('meta[name="viewport"]')).toHaveAttribute("content",/interactive-widget=resizes-visual/);
@@ -510,13 +518,35 @@ test("al escribir en móvil el campo flota y el área de diseño conserva su tam
   await tools.getByRole("button",{name:"Agregar texto"}).click();
   const field=page.getByLabel("Contenido de la pieza");
   await expect(field).not.toBeFocused();
+  const fieldBefore=await field.boundingBox();
   await field.click();
   await expect(field).toBeFocused();
-  expect((await field.boundingBox())!.y).toBeLessThan(90);
+  expect(await field.boundingBox()).toEqual(fieldBefore);
+  await expect(page.locator(".piece-inspector input").first()).toBeFocused();
   await field.fill("Egresados");
   expect(await geometry()).toEqual(initial);
   await field.press("Enter");
   await expect(field).not.toBeFocused();
   await expect(field).toHaveValue("Egresados");
   expect(await geometry()).toEqual(initial);
+});
+
+test("el catálogo mantiene su tamaño al pasar de franjas a banderas en celular y tablet", async ({page}) => {
+  for (const width of [320, 820]) {
+    await page.setViewportSize({width, height:700});
+    await page.goto("/disenar");
+    await page.getByRole("button",{name:"Agregar detalles"}).click();
+    const dialog=page.getByRole("dialog",{name:"Catálogo de detalles"});
+    const bounds=await dialog.boundingBox();
+    expect(bounds!.height).toBeGreaterThan(500);
+    await dialog.getByRole("tab",{name:"Banderas"}).click();
+    expect(await dialog.boundingBox()).toEqual(bounds);
+    const flag=dialog.locator(".detail-grid button").first();
+    expect((await flag.boundingBox())!.height).toBeGreaterThanOrEqual(90);
+    await flag.click();
+    const panel=page.getByRole("complementary",{name:"Editar pieza"});
+    await panel.getByRole("button",{name:"Editar",exact:true}).click();
+    expect((await panel.boundingBox())!.width).toBeGreaterThanOrEqual(300);
+    await expect(panel.getByRole("button",{name:"Giro"})).toBeInViewport({ratio:1});
+  }
 });

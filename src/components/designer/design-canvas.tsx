@@ -127,10 +127,16 @@ export function DesignCanvas({ draft, logoUrl, selected, inspectorRef, geometryR
     const layer = artworkRef.current;
     const panel = inspectorRef.current;
     const wrap = wrapRef.current;
-    const editor = panel?.offsetParent;
+    const editor = panel?.closest(".editor-stage");
     if (!panel || panel.dataset.open !== 'true') anchor.current = null;
     if (!panel || !layer || !wrap || !(editor instanceof HTMLElement)) return;
     const position = () => {
+      if (panel.dataset.open === "true" && getComputedStyle(panel).position === "fixed") {
+        panel.style.removeProperty("left");
+        panel.style.removeProperty("top");
+        panel.style.removeProperty("max-height");
+        return;
+      }
       const node = layer.getChildren().find(child => child.id() === selected);
       if (!node) return;
       const liveBox = node.getClientRect({relativeTo:layer});
@@ -218,7 +224,7 @@ export function DesignCanvas({ draft, logoUrl, selected, inspectorRef, geometryR
               draggable:true,
               onMouseEnter:e=>setHover({id,...e.currentTarget.getClientRect({relativeTo:artworkRef.current!})}),
               onMouseLeave:()=>setHover(null),
-              onClick:()=>onSelectDetail(id,!!textKey(id)), onTap:()=>onSelectDetail(id,!!textKey(id)),
+              onClick:()=>onSelectDetail(id), onTap:()=>onSelectDetail(id),
               onDragStart:()=>{onSelectDetail(id);onInteractionStart();},
               onDragEnd:e=>{onPieceFinish(id,{x:e.target.x(),y:e.target.y()});onInteractionEnd();},
               onTransformStart:onInteractionStart,

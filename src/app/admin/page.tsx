@@ -94,7 +94,7 @@ export default function AdminPage(){
     <div className="team-columns"><section><form onSubmit={e=>{e.preventDefault();setPage(0);setQuery(search.trim());}}>
       <label>Buscar diseño<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Código, ID o nombre"/></label>
       <button>Buscar</button></form>
-      <ul>{orders.map(order=><li key={order.id}><button onClick={()=>{setDetail(null);setSelected(order.id);setRevision(n=>n+1);setNotice("");setError("");}}>
+      <ul>{orders.map(order=><li key={order.id}><button aria-pressed={selected===order.id} onClick={()=>{setDetail(null);setSelected(order.id);setRevision(n=>n+1);setNotice("");setError("");}}>
         <strong>{order.tracking_code}</strong> · {order.customer_name}<small>{new Date(order.created_at).toLocaleDateString("es-AR")} · {order.status}</small>
       </button></li>)}</ul>{!orders.length && <p>No hay diseños para esta búsqueda.</p>}
       <nav><button disabled={!page} onClick={()=>setPage(n=>n-1)}>Anterior</button><button disabled={orders.length<20} onClick={()=>setPage(n=>n+1)}>Siguiente</button></nav>

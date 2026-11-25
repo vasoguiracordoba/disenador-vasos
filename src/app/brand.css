@@ -208,8 +208,6 @@ footer {border-top:1px solid var(--line);}
 .piece-inspector .piece-duplicate {border-top:1px solid var(--line);border-radius:0;margin-top:3px;padding-top:9px;}
 .piece-inspector .inspector-back {font-size:12px;color:var(--muted);}
 .piece-inspector .edit-trigger {color:var(--blue);background:var(--acid);font-weight:500;}
-.piece-inspector button[aria-label="Eliminar pieza"]:hover {background:#fff1f1;}
-.piece-inspector button[aria-label="Eliminar pieza"]:hover svg {color:var(--red);}
 .piece-inspector .piece-fonts {grid-template-columns:1fr;gap:2px;}
 .piece-fonts button {font-size:17px;}
 .piece-fonts button[aria-pressed=true]::after {content:"";margin-left:auto;width:6px;height:10px;border:solid var(--blue);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);}
@@ -372,14 +370,53 @@ footer {border-top:1px solid var(--line);}
 .palette-dialog .color-close,.ink-dialog .color-close {display:grid;place-items:center;flex:none;width:44px;height:44px;padding:0;border:1px solid #8292a4;border-radius:8px;background:#edf2f7;color:#172332;cursor:pointer;}
 .color-close svg {width:22px;height:22px;stroke-width:2.4;}
 
-/* Keep the active text field above the keyboard without resizing either canvas. */
+/* Accent colors distinguish editing, selection and destructive actions. */
+.hero h1 span, .team-page h2 {color:#174588;}
+.product-study, .process-section, .team-page .team-form {background:#f2f6fc;}
+.designer-topbar, .site-header {background:linear-gradient(100deg,white 40%,#eef4ff);}
+.team-columns section {background:#f7f9fc;}
+.team-page :is(input,select,textarea) {background:white;}
+.panel-switcher button[aria-pressed=true], .detail-tabs button[aria-selected=true],
+.template-gallery button[aria-pressed=true] .template-number {color:white;background:var(--blue);}
+.template-gallery button[aria-pressed=true], .team-page li button[aria-pressed=true] {
+  border-color:var(--blue);box-shadow:inset 0 0 0 1px var(--blue);background:#edf4ff;
+}
+.editor-stage .piece-actions button:not(.full-button) svg {color:#154b91;}
+.piece-inspector button[aria-label="Eliminar pieza"] {width:44px;min-height:44px;justify-content:center;padding:0;border:0;background:transparent;color:var(--red);}
+.piece-inspector button[aria-label="Eliminar pieza"]:hover {color:#8e2430;}
+.piece-inspector button[aria-label="Eliminar pieza"] svg {color:inherit;}
+.piece-inspector .edit-trigger {background:#e6efff;color:#103e84;}
+
+.editor-stage dialog.details-tray[open] {
+  position:fixed;inset:0;margin:auto;width:min(720px,calc(100vw - 20px));
+  height:min(620px,calc(100dvh - 24px));max-height:none;overflow:hidden;
+  display:flex;flex-direction:column;padding:0;
+}
+.details-tray::backdrop {background:rgb(12 32 61 / 48%);}
+dialog.details-tray header, dialog.details-tray .detail-tabs {position:static;flex:none;}
+dialog.details-tray header {align-items:center;padding:12px 16px;border-color:var(--line);}
+dialog.details-tray header strong {font-size:21px;}
+dialog.details-tray header button {width:44px;height:44px;display:grid;place-items:center;}
+dialog.details-tray .detail-tabs {padding:8px;gap:6px;background:#edf2f9;}
+dialog.details-tray .detail-tabs button {min-height:44px;font-size:13px;}
+dialog.details-tray .detail-grid {
+  flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;align-content:start;
+  grid-template-columns:repeat(auto-fit,minmax(min(128px,45%),1fr));padding:12px;gap:8px;
+}
+dialog.details-tray .detail-grid button {min-height:94px;}
+dialog.details-tray .detail-grid button > span {font-size:13px;font-weight:500;}
 @media (max-width:1100px), (pointer:coarse) and (max-width:1366px) {
-  .editor-stage .piece-inspector .piece-content:focus-within {
-    position:fixed;z-index:10;
-    inset:max(8px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-right)) auto max(8px,env(safe-area-inset-left));
-    max-width:32rem;margin:0 auto;padding:8px 12px;
-    border:1px solid var(--line);border-radius:8px;background:white;
-    box-shadow:0 4px 14px rgb(23 35 50 / 14%);
+  .editor-stage .piece-inspector[data-open=true] {
+    position:fixed;z-index:10;inset:max(8px,env(safe-area-inset-top)) 0 auto;margin:0 auto;
+    width:min(440px,calc(100% - 16px));max-height:calc(100dvh - 24px);
+    padding:10px;gap:6px;grid-template-columns:repeat(2,minmax(0,1fr));align-content:start;
+    border:1px solid #a4b8d2;box-shadow:0 10px 36px rgb(17 43 83 / 25%);
   }
-  .piece-inspector .piece-content input {font-size:16px;}
+  .piece-inspector[data-open=true] > :not(.piece-option) {grid-column:1/-1;}
+  .piece-inspector[data-open=true] header {padding:0 0 6px 8px;color:#163c73;}
+  .piece-inspector[data-open=true] .panel-grip {display:none;}
+  .piece-inspector[data-open=true] button, .piece-inspector[data-open=false] button {min-height:44px;}
+  .piece-inspector[data-open=true] .piece-option {border:1px solid var(--line);background:#f5f8fc;}
+  .piece-inspector .piece-content input {font-size:16px;min-height:44px;}
+  .piece-inspector .piece-fonts {grid-template-columns:repeat(2,minmax(0,1fr));}
 }
