@@ -1,0 +1,30 @@
+- main [ref=e2]:
+  - navigation [ref=e3]:
+    - generic [ref=e4]:
+      - img "VasoGuira" [ref=e5]
+      - generic [ref=e6]: EGRESADOS
+    - link "Acceso equipo" [ref=e7] [cursor=pointer]:
+      - /url: /equipo
+  - region "Continuar un proyecto" [ref=e8]:
+    - paragraph [ref=e9]: MIS PROYECTOS
+    - heading "Continuar un proyecto" [level=2] [ref=e10]
+    - paragraph [ref=e11]: Retomá tus datos, muestras y modificaciones donde los dejaste.
+    - status [ref=e12]: Buscando tus proyectos…
+    - generic [ref=e13]: Tus proyectos conservan sus imágenes y versiones. El aviso de guardado indica cuándo se completó el respaldo. Para abrirlos usá este mismo navegador.
+  - generic [ref=e14]:
+    - generic [ref=e17]: TU PROMO, TU VASOGUIRA
+    - heading [level=1] [ref=e18]:
+      - text: Diseñá el
+      - emphasis [ref=e19]: VasoGuira
+      - text: de tu promo
+    - button "CREAR DISEÑO DE MI PROMO →" [disabled] [ref=e20]:
+      - text: CREAR DISEÑO DE MI PROMO
+      - generic [ref=e21]: →
+  - generic [ref=e28]:
+    - generic [ref=e29]: REMERAS
+    - generic [ref=e30]: +
+    - generic [ref=e31]: CAMPERAS
+    - generic [ref=e32]: +
+    - generic [ref=e33]: DISEÑOS
+    - generic [ref=e34]: +
+    - generic [ref=e35]: PROMOS

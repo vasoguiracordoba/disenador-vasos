@@ -1,0 +1,85 @@
+- generic [active] [ref=f7e1]:
+  - main [ref=f7e2]:
+    - generic [ref=f7e3]:
+      - link "Volver al inicio" [ref=f7e4] [cursor=pointer]:
+        - /url: /
+        - img "Vaso Güira" [ref=f7e5]
+      - generic [ref=f7e6]:
+        - heading "Mesa de diseño · Plantilla 27 × 21 cm" [level=1] [ref=f7e7]
+        - generic [ref=f7e8]: Todo el proyecto en una sola vista
+      - generic [ref=f7e9]: ● Borrador local guardado
+    - generic [ref=f7e10]:
+      - complementary [ref=f7e11]:
+        - paragraph [ref=f7e12]: Configuración del proyecto
+        - heading "Tu promo" [level=2] [ref=f7e13]
+        - group [ref=f7e14]:
+          - generic "Paleta de la promo −" [ref=f7e15] [cursor=pointer]
+          - generic [ref=f7e16]:
+            - generic [ref=f7e17]:
+              - textbox "Color de paleta · Principal" [ref=f7e18] [cursor=pointer]: "#172e50"
+              - generic [ref=f7e19]: Principal
+            - generic [ref=f7e20]:
+              - textbox "Color de paleta · Secundario" [ref=f7e21] [cursor=pointer]: "#a51b3d"
+              - generic [ref=f7e22]: Secundario
+            - generic [ref=f7e23]:
+              - textbox "Color de paleta · Nombres" [ref=f7e24] [cursor=pointer]: "#fff4df"
+              - generic [ref=f7e25]: Nombres
+            - generic [ref=f7e26]:
+              - textbox "Color de paleta · Extra" [ref=f7e27] [cursor=pointer]: "#4b8dcc"
+              - generic [ref=f7e28]: Extra
+          - button "＋ Agregar color" [ref=f7e29] [cursor=pointer]
+          - button "↝ Cambiar combinación" [ref=f7e30] [cursor=pointer]
+        - group [ref=f7e31]:
+          - generic "Diseños prearmados −" [ref=f7e32] [cursor=pointer]
+          - generic "Modelos disponibles" [ref=f7e33]:
+            - 'button "Elegir modelo 1: Club clásico" [ref=f7e34]':
+              - generic [ref=f7e35]: "01"
+            - 'button "Elegir modelo 2: Tribuna" [ref=f7e36]':
+              - generic [ref=f7e37]: "02"
+            - 'button "Elegir modelo 3: Órbita" [ref=f7e38]':
+              - generic [ref=f7e39]: "03"
+          - button "Cargar más" [ref=f7e40] [cursor=pointer]
+      - region "Editor del diseño" [ref=f7e41]:
+        - generic [ref=f7e42]:
+          - generic [ref=f7e43]:
+            - button "−" [ref=f7e44] [cursor=pointer]
+            - strong [ref=f7e45]: 100%
+            - button "＋" [ref=f7e46] [cursor=pointer]
+          - generic [ref=f7e47]:
+            - button "Deshacer" [disabled] [ref=f7e48]: ↶
+            - button "Rehacer" [disabled] [ref=f7e49]: ↷
+        - generic [ref=f7e52]:
+          - generic [ref=f7e53]: Tocá un texto o una figura para editar
+          - combobox "Elegir un texto del lienzo" [ref=f7e54]:
+            - option "Elegir texto…" [disabled] [selected]
+            - option "Texto principal"
+            - option "NOMBRE"
+            - option "HACEMOS HISTORIA"
+            - option "ESPECIALIDAD"
+        - generic [ref=f7e55]:
+          - button "T Agregar texto" [ref=f7e56] [cursor=pointer]:
+            - text: T
+            - generic [ref=f7e57]: Agregar texto
+          - button "▧ Imagen o logo" [ref=f7e58] [cursor=pointer]:
+            - text: ▧
+            - generic [ref=f7e59]: Imagen o logo
+          - button "✦ Agregar detalles" [ref=f7e60] [cursor=pointer]:
+            - text: ✦
+            - generic [ref=f7e61]: Agregar detalles
+          - button "⌁ Importar con IA Próximamente" [ref=f7e62] [cursor=pointer]:
+            - text: ⌁
+            - generic [ref=f7e63]: Importar con IA
+            - generic [ref=f7e64]: Próximamente
+      - complementary [ref=f7e65]:
+        - generic [ref=f7e66]:
+          - generic [ref=f7e67]:
+            - paragraph [ref=f7e68]: Vista oficial
+            - heading "Así queda tu vaso" [level=2] [ref=f7e69]
+          - generic [ref=f7e70]: ● EN VIVO
+        - group [ref=f7e71]:
+          - generic "Datos para enviar el diseño" [ref=f7e72] [cursor=pointer]
+        - button "Preparar diseño →" [ref=f7e73] [cursor=pointer]:
+          - text: Preparar diseño
+          - generic [ref=f7e74]: →
+  - button "Open Next.js Dev Tools" [ref=f7e80] [cursor=pointer]
+  - alert [ref=f7e84]

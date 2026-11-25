@@ -1,0 +1,142 @@
+- generic [active] [ref=e1]:
+  - main [ref=e2]:
+    - generic [ref=e3]:
+      - link "Volver al inicio" [ref=e4] [cursor=pointer]:
+        - /url: /
+        - img "Vaso Güira" [ref=e5]
+      - generic [ref=e6]:
+        - heading "Mesa de diseño · Plantilla 27 × 21 cm" [level=1] [ref=e7]
+        - generic [ref=e8]: Todo el proyecto en una sola vista
+      - generic [ref=e9]: ● Borrador local guardado
+    - generic [ref=e10]:
+      - complementary [ref=e11]:
+        - paragraph [ref=e12]: Configuración del proyecto
+        - heading "Tu promo" [level=2] [ref=e13]
+        - group [ref=e14]:
+          - generic "Datos del diseño −" [ref=e15] [cursor=pointer]
+          - generic [ref=e16]:
+            - generic [ref=e17]: Texto principal
+            - textbox "Texto principal" [ref=e18]:
+              - /placeholder: "Ej.: Egresados de sexto"
+          - generic [ref=e19]:
+            - generic [ref=e20]: Nombre del alumno
+            - textbox "Nombre del alumno" [ref=e21]:
+              - /placeholder: "Ej.: Valentina"
+              - text: NOMBRE
+          - generic [ref=e22]:
+            - generic [ref=e23]: Especialidad
+            - textbox "Especialidad" [ref=e24]:
+              - /placeholder: "Ej.: Ciencias Naturales"
+              - text: ESPECIALIDAD
+          - generic [ref=e25]:
+            - generic [ref=e26]: Frase secundaria
+            - textbox "Frase secundaria" [ref=e27]:
+              - /placeholder: "Ej.: Juntos hasta el último día"
+              - text: HACEMOS HISTORIA
+        - group [ref=e28]:
+          - generic "Paleta de la promo −" [ref=e29] [cursor=pointer]
+          - generic [ref=e30]:
+            - generic [ref=e31]:
+              - textbox "Color Principal" [ref=e32] [cursor=pointer]: "#172e50"
+              - generic [ref=e33]: Principal
+            - generic [ref=e34]:
+              - textbox "Color Secundario" [ref=e35] [cursor=pointer]: "#a51b3d"
+              - generic [ref=e36]: Secundario
+            - generic [ref=e37]:
+              - textbox "Color Nombres" [ref=e38] [cursor=pointer]: "#fff4df"
+              - generic [ref=e39]: Nombres
+            - generic [ref=e40]:
+              - textbox "Color Extra" [ref=e41] [cursor=pointer]: "#4b8dcc"
+              - generic [ref=e42]: Extra
+          - button "↝ Cambiar combinación" [ref=e43] [cursor=pointer]
+        - group [ref=e44]:
+          - generic "Generaciones actuales 23 modelos −" [ref=e45] [cursor=pointer]:
+            - text: Generaciones actuales
+            - generic [ref=e46]: 23 modelos
+            - text: −
+          - generic "Modelos disponibles" [ref=e47]:
+            - button "Elegir modelo 1" [pressed] [ref=e48] [cursor=pointer]:
+              - generic [ref=e50]: "01"
+            - button "Elegir modelo 2" [ref=e51] [cursor=pointer]:
+              - generic [ref=e53]: "02"
+            - button "Elegir modelo 3" [ref=e54] [cursor=pointer]:
+              - generic [ref=e56]: "03"
+            - button "Elegir modelo 4" [ref=e57] [cursor=pointer]:
+              - generic [ref=e59]: "04"
+            - button "Elegir modelo 5" [ref=e60] [cursor=pointer]:
+              - generic [ref=e62]: "05"
+            - button "Elegir modelo 6" [ref=e63] [cursor=pointer]:
+              - generic [ref=e65]: "06"
+            - button "Elegir modelo 7" [ref=e66] [cursor=pointer]:
+              - generic [ref=e68]: "07"
+            - button "Elegir modelo 8" [ref=e69] [cursor=pointer]:
+              - generic [ref=e71]: "08"
+            - button "Elegir modelo 9" [ref=e72] [cursor=pointer]:
+              - generic [ref=e74]: "09"
+            - button "Elegir modelo 10" [ref=e75] [cursor=pointer]:
+              - generic [ref=e77]: "10"
+            - button "Elegir modelo 11" [ref=e78] [cursor=pointer]:
+              - generic [ref=e80]: "11"
+            - button "Elegir modelo 12" [ref=e81] [cursor=pointer]:
+              - generic [ref=e83]: "12"
+            - button "Elegir modelo 13" [ref=e84] [cursor=pointer]:
+              - generic [ref=e86]: "13"
+            - button "Elegir modelo 14" [ref=e87] [cursor=pointer]:
+              - generic [ref=e89]: "14"
+            - button "Elegir modelo 15" [ref=e90] [cursor=pointer]:
+              - generic [ref=e92]: "15"
+            - button "Elegir modelo 16" [ref=e93] [cursor=pointer]:
+              - generic [ref=e95]: "16"
+            - button "Elegir modelo 17" [ref=e96] [cursor=pointer]:
+              - generic [ref=e98]: "17"
+            - button "Elegir modelo 18" [ref=e99] [cursor=pointer]:
+              - generic [ref=e101]: "18"
+            - button "Elegir modelo 19" [ref=e102] [cursor=pointer]:
+              - generic [ref=e104]: "19"
+            - button "Elegir modelo 20" [ref=e105] [cursor=pointer]:
+              - generic [ref=e107]: "20"
+            - button "Elegir modelo 21" [ref=e108] [cursor=pointer]:
+              - generic [ref=e110]: "21"
+            - button "Elegir modelo 22" [ref=e111] [cursor=pointer]:
+              - generic [ref=e113]: "22"
+            - button "Elegir modelo 23" [ref=e114] [cursor=pointer]:
+              - generic [ref=e116]: "23"
+      - region "Editor del diseño" [ref=e117]:
+        - generic [ref=e118]:
+          - generic [ref=e119]:
+            - button "−" [ref=e120] [cursor=pointer]
+            - strong [ref=e121]: 100%
+            - button "＋" [ref=e122] [cursor=pointer]
+          - generic [ref=e123]:
+            - button "Deshacer" [disabled] [ref=e124]: ↶
+            - button "Rehacer" [disabled] [ref=e125]: ↷
+        - generic [ref=e128]:
+          - generic [ref=e129]: Tocá una pieza para editarla
+          - generic [ref=e130]: Frente · dorso · área segura
+        - generic [ref=e131]:
+          - button "T Agregar texto" [ref=e132] [cursor=pointer]:
+            - text: T
+            - generic [ref=e133]: Agregar texto
+          - button "▧ Imagen o logo" [ref=e134] [cursor=pointer]:
+            - text: ▧
+            - generic [ref=e135]: Imagen o logo
+          - button "✦ Agregar detalles" [ref=e136] [cursor=pointer]:
+            - text: ✦
+            - generic [ref=e137]: Agregar detalles
+          - button "⌁ Importar con IA Próximamente" [ref=e138] [cursor=pointer]:
+            - text: ⌁
+            - generic [ref=e139]: Importar con IA
+            - generic [ref=e140]: Próximamente
+      - complementary [ref=e141]:
+        - generic [ref=e142]:
+          - generic [ref=e143]:
+            - paragraph [ref=e144]: Vista oficial
+            - heading "Así queda tu vaso" [level=2] [ref=e145]
+          - generic [ref=e146]: ● EN VIVO
+        - group [ref=e147]:
+          - generic "Datos para enviar el diseño" [ref=e148] [cursor=pointer]
+        - button "Preparar diseño →" [ref=e149] [cursor=pointer]:
+          - text: Preparar diseño
+          - generic [ref=e150]: →
+  - button "Open Next.js Dev Tools" [ref=e156] [cursor=pointer]
+  - alert [ref=e160]

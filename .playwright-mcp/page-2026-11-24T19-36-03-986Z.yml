@@ -1,0 +1,108 @@
+- generic [active] [ref=f4e1]:
+  - main [ref=f4e2]:
+    - generic [ref=f4e3]:
+      - link "Volver al inicio" [ref=f4e4] [cursor=pointer]:
+        - /url: /
+        - img "Vaso Güira" [ref=f4e5]
+      - generic [ref=f4e6]:
+        - heading "Mesa de diseño · Plantilla 27 × 21 cm" [level=1] [ref=f4e7]
+        - generic [ref=f4e8]: Todo el proyecto en una sola vista
+      - generic [ref=f4e9]: ● Borrador local guardado
+    - generic [ref=f4e10]:
+      - complementary [ref=f4e11]:
+        - paragraph [ref=f4e12]: Configuración del proyecto
+        - heading "Tu promo" [level=2] [ref=f4e13]
+        - group [ref=f4e14]:
+          - generic "Datos del diseño −" [ref=f4e15] [cursor=pointer]
+          - generic [ref=f4e16]:
+            - generic [ref=f4e17]: Texto principal
+            - textbox "Texto principal" [ref=f4e18]:
+              - /placeholder: "Ej.: Egresados de sexto"
+          - generic [ref=f4e19]:
+            - generic [ref=f4e20]: Nombre del alumno
+            - textbox "Nombre del alumno" [ref=f4e21]:
+              - /placeholder: "Ej.: Valentina"
+              - text: NOMBRE
+          - generic [ref=f4e22]:
+            - generic [ref=f4e23]: Especialidad
+            - textbox "Especialidad" [ref=f4e24]:
+              - /placeholder: "Ej.: Ciencias Naturales"
+              - text: ESPECIALIDAD
+          - generic [ref=f4e25]:
+            - generic [ref=f4e26]: Frase secundaria
+            - textbox "Frase secundaria" [ref=f4e27]:
+              - /placeholder: "Ej.: Juntos hasta el último día"
+              - text: HACEMOS HISTORIA
+        - group [ref=f4e28]:
+          - generic "Paleta de la promo −" [ref=f4e29] [cursor=pointer]
+          - generic [ref=f4e30]:
+            - generic [ref=f4e31]:
+              - textbox "Color Principal" [ref=f4e32] [cursor=pointer]: "#172e50"
+              - generic [ref=f4e33]: Principal
+            - generic [ref=f4e34]:
+              - textbox "Color Secundario" [ref=f4e35] [cursor=pointer]: "#a51b3d"
+              - generic [ref=f4e36]: Secundario
+            - generic [ref=f4e37]:
+              - textbox "Color Nombres" [ref=f4e38] [cursor=pointer]: "#fff4df"
+              - generic [ref=f4e39]: Nombres
+            - generic [ref=f4e40]:
+              - textbox "Color Extra" [ref=f4e41] [cursor=pointer]: "#4b8dcc"
+              - generic [ref=f4e42]: Extra
+          - button "↝ Cambiar combinación" [ref=f4e43] [cursor=pointer]
+        - group [ref=f4e44]:
+          - generic "Diseños prearmados 23 modelos −" [ref=f4e45] [cursor=pointer]:
+            - text: Diseños prearmados
+            - generic [ref=f4e46]: 23 modelos
+            - text: −
+          - generic "Modelos disponibles" [ref=f4e47]:
+            - 'button "Elegir modelo 1: Club clásico" [ref=f4e48]':
+              - generic [ref=f4e49]:
+                - generic [ref=f4e50]: "01"
+                - text: Club clásico
+            - 'button "Elegir modelo 2: Tribuna" [ref=f4e51]':
+              - generic [ref=f4e52]:
+                - generic [ref=f4e53]: "02"
+                - text: Tribuna
+            - 'button "Elegir modelo 3: Laureles" [ref=f4e54]':
+              - generic [ref=f4e55]:
+                - generic [ref=f4e56]: "03"
+                - text: Laureles
+          - button "Cargar más" [ref=f4e57] [cursor=pointer]
+      - region "Editor del diseño" [ref=f4e58]:
+        - generic [ref=f4e59]:
+          - generic [ref=f4e60]:
+            - button "−" [ref=f4e61] [cursor=pointer]
+            - strong [ref=f4e62]: 100%
+            - button "＋" [ref=f4e63] [cursor=pointer]
+          - generic [ref=f4e64]:
+            - button "Deshacer" [disabled] [ref=f4e65]: ↶
+            - button "Rehacer" [disabled] [ref=f4e66]: ↷
+        - generic [ref=f4e69]:
+          - generic [ref=f4e70]: Tocá una pieza para editarla
+          - generic [ref=f4e71]: Frente · dorso · área segura
+        - generic [ref=f4e72]:
+          - button "T Agregar texto" [ref=f4e73] [cursor=pointer]:
+            - text: T
+            - generic [ref=f4e74]: Agregar texto
+          - button "▧ Imagen o logo" [ref=f4e75] [cursor=pointer]:
+            - text: ▧
+            - generic [ref=f4e76]: Imagen o logo
+          - button "✦ Agregar detalles" [ref=f4e77] [cursor=pointer]:
+            - text: ✦
+            - generic [ref=f4e78]: Agregar detalles
+          - button "⌁ Importar con IA Próximamente" [ref=f4e79] [cursor=pointer]:
+            - text: ⌁
+            - generic [ref=f4e80]: Importar con IA
+            - generic [ref=f4e81]: Próximamente
+      - complementary [ref=f4e82]:
+        - generic [ref=f4e83]:
+          - generic [ref=f4e84]:
+            - paragraph [ref=f4e85]: Vista oficial
+            - heading "Así queda tu vaso" [level=2] [ref=f4e86]
+          - generic [ref=f4e87]: ● EN VIVO
+        - group [ref=f4e88]:
+          - generic "Datos para enviar el diseño" [ref=f4e89] [cursor=pointer]
+        - button "Preparar diseño →" [ref=f4e90] [cursor=pointer]:
+          - text: Preparar diseño
+          - generic [ref=f4e91]: →
+  - button "Open Next.js Dev Tools" [ref=f4e97] [cursor=pointer]
