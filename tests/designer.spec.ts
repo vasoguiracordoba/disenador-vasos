@@ -1,5 +1,43 @@
-import { expect, test } from "@playwright/test";
+import { editHeadline } from "./canvas-actions";
+import { expect, test, type Page } from "@playwright/test";
 import { DRAFT_STORAGE_KEY } from "../src/lib/design";
+
+const selectedInk = (page:Page) => page.locator(".ink-current-tone > i");
+
+async function readInk(page:Page) {
+  const rgb=await selectedInk(page).evaluate(el=>getComputedStyle(el).backgroundColor);
+  const channels=rgb.match(/\d+/g)!.map(Number);
+  return { rgb, channels, hex:"#"+channels.map(n=>n.toString(16).padStart(2,"0")).join("") };
+}
+
+test("el vaso recorta un vector al cruzar la guía lateral", async ({page}) => {
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.goto("/disenar");
+  const cup = page.locator(".cup-viewport canvas");
+  await expect(cup).toBeVisible();
+  const vector = async (left: number, right: number) => {
+    await page.evaluate(([key, x, end]) => {
+      const draft = JSON.parse(localStorage.getItem(String(key))!);
+      draft.pieces["import:prueba"] = {x: Number(x), y: 160, color: "#00ff00",
+        vectorPath: `M0 0 H${Number(end) - Number(x)} V180 H0 Z`};
+      localStorage.setItem(String(key), JSON.stringify(draft));
+    }, [DRAFT_STORAGE_KEY, left, right] as const);
+    await page.reload();
+    await expect(cup).toBeVisible();
+    await expect(page.locator(".konva-wrap canvas").first()).toBeVisible();
+    const box = (await cup.boundingBox())!;
+    await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
+    await page.mouse.down();
+    await page.mouse.move(box.x+box.width/2+box.height/5,box.y+box.height/2,{steps:6});
+    await page.mouse.up();
+    return cup.screenshot();
+  };
+  const outside = await vector(0, 20);
+  const crossing = await vector(0, 100);
+  const trimmed = await vector(23, 100);
+  expect(crossing.equals(outside)).toBe(false);
+  expect(trimmed.equals(crossing)).toBe(true);
+});
 
 test("edita un texto desde el lienzo y modifica su copia por separado", async ({page}) => {
   await page.setViewportSize({width: 1680, height: 900});
@@ -36,15 +74,15 @@ test("edita un texto desde el lienzo y modifica su copia por separado", async ({
   }
   const content = page.getByLabel("Contenido de la pieza");
   await content.fill("PROMO SUR");
-  await expect(page.locator('option[value="headline"]')).toHaveText("PROMO SUR");
+  await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key)!).headline, DRAFT_STORAGE_KEY)).toBe("PROMO SUR");
   await page.getByRole("button", {name: "Duplicar"}).click();
   await open();
   await content.fill("MI COPIA");
-  await expect(page.locator('option[value="headline"]')).toHaveText("PROMO SUR");
+  await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key)!).headline, DRAFT_STORAGE_KEY)).toBe("PROMO SUR");
   await inspector.getByLabel("Cerrar menú").click();
   await inspector.getByLabel("Eliminar pieza").click();
   await expect(content).toBeHidden();
-  await page.getByRole("button", {name: "Deshacer"}).click();
+  await page.getByRole("region", {name: "Editor del diseño"}).press("Control+z");
   await page.reload();
   const saved = await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), DRAFT_STORAGE_KEY);
   expect(Object.values(saved.pieces)).toContainEqual(expect.objectContaining({text: "MI COPIA"}));
@@ -89,7 +127,7 @@ test.describe("visor en pantalla de alta densidad", () => {
     expect(await stored()).toBe(beforeDrag);
     await page.mouse.up();
     await expect.poll(stored).not.toBe(beforeDrag);
-    await page.getByRole("button",{name:"Deshacer"}).click();
+    await page.getByRole("region", {name: "Editor del diseño"}).press("Control+z");
     await expect.poll(stored).toBe(beforeDrag);
   });
   test("mantiene el canvas dentro del panel al redimensionar", async ({page}) => {
@@ -132,7 +170,7 @@ test("mantiene las herramientas fijas y permite editar y preparar en celular y t
     }
     const canvasBox=(await stage.boundingBox())!;
     const cupBox=(await viewer.boundingBox())!;
-    for(const selector of [".zoom-controls",".history-controls",".viewer-caption",".canvas-label > span"]){
+    for(const selector of [".editor-toolbar",".viewer-caption",".canvas-label"]){
       await expect(page.locator(selector)).toBeHidden();
     }
     expect(cupBox.y+cupBox.height).toBeLessThanOrEqual(canvasBox.y+1);
@@ -168,9 +206,22 @@ test("creates and preserves a local design draft", async ({ page }) => {
   test.setTimeout(60_000);
   await page.goto("/");
   await expect(page.getByRole("heading", { name: /tu curso/i })).toBeVisible();
-  await page.getByRole("link", { name: /diseñar mi vaso/i }).click();
+  const start = page.locator(".hero").getByRole("button", { name: "Diseñar mi vaso" });
+  await start.click();
+  const choices = page.getByRole("dialog", { name: "¿Cómo querés diseñar tu vaso?" });
+  await expect(choices.getByText("Próximamente")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(start).toBeFocused();
+  const nav = page.getByRole("navigation", { name: "Navegación principal" });
+  await expect(nav.getByRole("link")).toHaveCount(0);
+  await page.locator("footer").scrollIntoViewIfNeeded();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  expect((await page.locator(".site-header").boundingBox())?.y).toBe(0);
+  await nav.getByRole("button", { name: "Diseñar mi vaso" }).click();
+  await choices.getByRole("link", { name: "Diseñar a mano" }).click();
   await expect(page.locator("main[data-ready='true']")).toBeVisible({ timeout: 15_000 });
-  await page.getByLabel("Elegir un texto del lienzo").selectOption("headline");
+  await expect(page.getByRole("button", { name: "Extraer diseño" })).toHaveCount(0);
+  await editHeadline(page);
   const headline = page.getByLabel("Contenido de la pieza");
   await expect(headline).toBeVisible({ timeout: 15_000 });
   const viewer = page.locator(".cup-viewport canvas");
@@ -189,6 +240,7 @@ test("creates and preserves a local design draft", async ({ page }) => {
   await page.mouse.up();
   await expect.poll(async () => (await capture()) !== front).toBe(true);
   await page.getByRole("button", { name: /agregar detalles/i }).click();
+  await page.getByRole("dialog", { name: "Catálogo de detalles" }).getByRole("button", { name: "Cargar más" }).click();
   await page.getByRole("button", { name: "Franja en V" }).click();
 
   await expect(page.locator(".selection-bar")).toHaveAttribute("title","Franja en V");
@@ -203,7 +255,7 @@ test("creates and preserves a local design draft", async ({ page }) => {
   await expect(page.getByRole("status")).toContainText("listo");
 
   await page.reload();
-  await expect(page.locator('option[value="headline"]')).toHaveText("PROMO 2027");
+  await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key)!).headline, DRAFT_STORAGE_KEY)).toBe("PROMO 2027");
   const saved = await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), DRAFT_STORAGE_KEY);
   expect(saved.details).toMatchObject([{label:"Franja en V"}]);
 });
@@ -222,11 +274,12 @@ test("redimensiona desde la esquina y deshace el gesto completo", async ({page})
   await page.mouse.up();
   const scale = ()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)!).pieces.headline?.scale ?? 1,DRAFT_STORAGE_KEY);
   await expect.poll(scale).toBeGreaterThan(1.15);
-  await page.getByLabel("Deshacer").click();
+  await page.getByRole("region", {name: "Editor del diseño"}).press("Control+z");
   await expect.poll(scale).toBe(1);
   await stage.click({position:{x:180*unit,y:195*unit}});
-  const cx=box.x+180*unit, cy=box.y+237*unit;
-  const radius=(72+50)*unit;
+  const resetBox=(await stage.boundingBox())!;
+  const cx=resetBox.x+180*unit, cy=resetBox.y+237*unit;
+  const radius=72*unit+50;
   await page.mouse.move(cx,cy-radius);
   await page.mouse.down();
   await page.mouse.move(cx+radius,cy,{steps:10});
@@ -245,14 +298,28 @@ test("aplica los controles contextuales de texto, trazo e imagen", async ({page}
   const back=()=>button("Volver").click();
   await page.getByRole("button",{name:/Agregar texto/}).click();
   await panel.getByLabel("Contenido de la pieza").fill("ÚLTIMO AÑO");
+  await submenu("Color");
+  await expect(panel.getByLabel("Relleno")).toBeVisible();
+  await expect(panel.getByRole("button", {name: /^Aplicar color #/})).toHaveCount(0);
+  await panel.getByLabel("Relleno").click();
+  await page.getByRole("button",{name:"Claro",exact:true}).click();
+  const {hex:fill}=await readInk(page);
+  await page.getByRole("button", {name: "Aplicar color", exact: true}).click();
+  await expect.poll(() => page.evaluate(({key,color}) => Object.values(JSON.parse(localStorage.getItem(key)!).pieces)
+    .some(piece => (piece as {color?: string}).color === color), {key:DRAFT_STORAGE_KEY,color:fill})).toBe(true);
+  await back();
   await submenu("Curva");
   await button("Aumentar Curva").click();
   await expect(panel.getByRole("spinbutton")).toHaveValue("1");
   await back();
   await submenu("Fuente");
+  await expect(panel.getByRole("group",{name:"Familia tipográfica"}).getByRole("button")).toHaveCount(20);
   await button("Playfair Display").click();
   await expect(button("Playfair Display")).toHaveAttribute("aria-pressed","true");
   expect(await page.evaluate(()=>document.fonts.check('700 16px "Playfair Display"'))).toBe(true);
+  await button("Ojuju").click();
+  await expect(button("Ojuju")).toHaveAttribute("aria-pressed","true");
+  await expect.poll(()=>page.evaluate(()=>[...document.fonts].some(font=>font.family==="Ojuju"&&font.status==="loaded"))).toBe(true);
   await back();
   await submenu("Orientación");
   await button("Vertical").click();
@@ -268,6 +335,28 @@ test("aplica los controles contextuales de texto, trazo e imagen", async ({page}
   await submenu("Grosor");
   await button("Aumentar Grosor").click();
   await expect(panel.getByRole("spinbutton")).toHaveValue("13");
+  await back();
+  await submenu("Color");
+  await expect(panel.getByLabel("Relleno",{exact:true})).toBeVisible();
+  await expect(panel.getByRole("button",{name:/^Aplicar color #/})).toHaveCount(0);
+  const artwork=page.locator(".konva-wrap canvas").first();
+  const beforeBorder=await artwork.evaluate((canvas:HTMLCanvasElement)=>canvas.toDataURL());
+  await panel.getByLabel("Borde",{exact:true}).click();
+  const borderPicker=page.getByRole("dialog",{name:"Editar color · Borde"});
+  await borderPicker.getByRole("button",{name:"Claro",exact:true}).click();
+  await borderPicker.getByRole("button",{name:"Aplicar color",exact:true}).click();
+  await panel.getByLabel("Grosor del borde").fill("8");
+  await expect.poll(()=>artwork.evaluate((canvas:HTMLCanvasElement)=>canvas.toDataURL())).not.toBe(beforeBorder);
+  await expect(panel.getByLabel("Sombra",{exact:true})).toBeVisible();
+  await button("Cerrar menú").click();
+  await page.getByRole("button",{name:/Agregar detalles/}).click();
+  await page.getByRole("tab",{name:"Laureles"}).click();
+  await page.getByRole("button",{name:"Laurel clásico",exact:true}).click();
+  await button("Editar").click();
+  await submenu("Color");
+  for(const label of ["Relleno","Borde","Grosor del borde","Sombra"]){
+    await expect(panel.getByLabel(label,{exact:true})).toBeVisible();
+  }
   await page.locator("input[type=file]").setInputFiles({name:"logo.svg",mimeType:"image/svg+xml",buffer:Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="60" height="30"><rect width="60" height="30"/></svg>')});
   await button("Editar").click();
   await submenu("Color");
@@ -287,12 +376,30 @@ test("muestra los modelos de a tres y conserva la composición elegida", async (
   }
   await expect(more).toHaveCount(0);
   await cards.last().click();
-  await page.getByLabel("Elegir un texto del lienzo").selectOption("headline");
+  await editHeadline(page, 166);
   await page.getByLabel("Contenido de la pieza").fill("PROMO SUR");
   await page.reload();
-  await expect(page.locator('option[value="headline"]')).toHaveText("PROMO SUR");
+  await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key)!).headline, DRAFT_STORAGE_KEY)).toBe("PROMO SUR");
   const saved=await page.evaluate(key=>JSON.parse(localStorage.getItem(key)!),DRAFT_STORAGE_KEY);
-  expect(saved).toMatchObject({modelId:23,templateApplied:true,pieces:{headline:{font:"Playfair Display"}}});
+  expect(saved).toMatchObject({modelId:23,edition:4,templateApplied:true,pieces:{
+    headline:{font:"Playfair Display"}, "slogan:template-caption":{text:"NOCHE DE EGRESADOS"},
+  }});
+});
+
+test("la pista del prearmado conserva el color a los dos lados de la guía central", async ({page}) => {
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.goto("/disenar");
+  const more = page.getByRole("button", {name: "Cargar más"});
+  await more.click();
+  await more.click();
+  await page.getByRole("button", {name: "Elegir modelo 7: Pista"}).click();
+  const artwork = page.locator(".konva-wrap canvas").first();
+  await expect.poll(() => artwork.evaluate((canvas: HTMLCanvasElement) => {
+    const context = canvas.getContext("2d")!;
+    return [350, 360, 370].map(x => Array.from(context.getImageData(
+      Math.round(x * canvas.width / 720), Math.round(275 * canvas.height / 560), 1, 1,
+    ).data));
+  })).toEqual(Array.from({length: 3}, () => [165, 27, 61, 255]));
 });
 
 test("aplica un nuevo color al lienzo y a los 23 diseños prearmados", async ({page})=>{
@@ -302,9 +409,10 @@ test("aplica un nuevo color al lienzo y a los 23 diseños prearmados", async ({p
   await colors.click();
   const add=page.getByRole("button",{name:/Agregar color/});
   await add.click();
-  const swatch=page.getByLabel("Color de paleta · Color 5");
+  const swatch=page.getByLabel("Color de paleta · Color 4");
   await swatch.click();
-  await page.getByLabel("Hexadecimal").fill("#13ed71");
+  await page.getByLabel("Tono",{exact:true}).fill("145");
+  const green=await readInk(page);
   await page.getByRole("button",{name:"Aplicar color",exact:true}).click();
   await expect(swatch).toHaveCSS("border-top-width","0px");
   await expect(swatch).toHaveCSS("border-radius","8px");
@@ -312,52 +420,57 @@ test("aplica un nuevo color al lienzo y a los 23 diseños prearmados", async ({p
   const more=page.getByRole("button",{name:"Cargar más"});
   while(await more.count()) await more.click();
   const artwork=page.locator(".konva-wrap canvas").first();
-  const thumbnails=page.locator(".template-gallery canvas");
-  async function paintsGreen(canvas:HTMLCanvasElement) {
+  const thumbnails=page.locator(".template-gallery .template-art");
+  async function paintsGreen(canvas:HTMLCanvasElement, [r,g,b]:number[]) {
     const pixels=canvas.getContext("2d")!.getImageData(0,0,canvas.width,canvas.height).data;
     for(let i=0;i<pixels.length;i+=4) {
-      if(pixels[i]===19 && pixels[i+1]===237 && pixels[i+2]===113 && pixels[i+3]===255) return true;
+      if(pixels[i]===r && pixels[i+1]===g && pixels[i+2]===b && pixels[i+3]===255) return true;
     }
     return false;
   }
-  await expect.poll(()=>artwork.evaluate(paintsGreen)).toBe(true);
+  await expect.poll(()=>artwork.evaluate(paintsGreen,green.channels)).toBe(true);
   await expect(thumbnails).toHaveCount(23);
-  for(const canvas of await thumbnails.all()) await expect.poll(()=>canvas.evaluate(paintsGreen)).toBe(true);
+  for(const thumbnail of await thumbnails.all()) {
+    const faces = thumbnail.locator(".template-cup canvas");
+    await expect(faces).toHaveCount(2);
+    await expect.poll(async () => (await Promise.all((await faces.all()).map(face => face.evaluate(paintsGreen,green.channels)))).some(Boolean)).toBe(true);
+  }
   await colors.click();
   await add.click();
   await page.reload();
   await colors.click();
-  await expect(page.getByLabel("Color de paleta · Color 6")).toBeVisible();
+  await expect(page.getByLabel("Color de paleta · Color 5")).toBeVisible();
   await swatch.click();
-  await expect(page.getByLabel("Hexadecimal")).toHaveValue("#13ed71");
-  await page.getByLabel(/Opacidad ·/).press("Home");
-  await page.getByLabel(/Opacidad ·/).press("ArrowRight");
-  await expect(page.getByLabel("Hexadecimal")).toHaveValue("#13ed7103");
+  await expect(selectedInk(page)).toHaveCSS("background-color",green.rgb);
+  await expect(page.getByLabel(/Opacidad ·/)).toHaveCount(0);
+  await page.getByRole("button",{name:"Claro",exact:true}).click();
+  const lighter=await readInk(page);
   await page.getByRole("button",{name:"Aplicar color",exact:true}).click();
   await page.reload();
   await colors.click();
   await swatch.click();
-  await expect(page.getByLabel("Hexadecimal")).toHaveValue("#13ed7103");
+  await expect(selectedInk(page)).toHaveCSS("background-color",lighter.rgb);
   await page.getByRole("button",{name:"Cancelar edición de color"}).click();
-  await page.getByLabel("Quitar Color 5").click();
-  await expect(page.getByLabel("Color de paleta · Color 6")).toHaveCount(0);
-  await page.getByLabel("Quitar Principal").click();
-  await expect(page.getByLabel("Color de paleta · Principal")).toHaveCount(0);
+  await page.getByLabel("Quitar Color 4").click();
+  await expect(page.getByLabel("Color de paleta · Color 5")).toHaveCount(0);
+  await page.getByLabel("Quitar Fondo o Base").click();
+  await expect(page.getByLabel("Color de paleta · Fondo o Base")).toBeVisible();
+  await expect(page.getByLabel("Color de paleta · Color 4")).toHaveCount(0);
 });
 
 test("agrega textos independientes sin ampliar el panel de configuración", async ({page})=>{
   await page.goto("/disenar");
-  const picker=page.getByLabel("Elegir un texto del lienzo");
-  await expect(picker.locator("option")).toHaveCount(5);
+  await expect(page.getByLabel("Elegir un texto del lienzo")).toHaveCount(0);
   for(let i=1;i<=6;i++){
     await page.getByRole("button",{name:/Agregar texto/}).click();
     await page.getByLabel("Contenido de la pieza").fill("Inscripción "+i);
   }
   await expect(page.locator(".control-panel .piece-content")).toHaveCount(0);
   await page.reload();
-  await expect(picker.locator("option")).toHaveCount(11);
-  await picker.selectOption({label:"Inscripción 2"});
-  await expect(page.getByLabel("Contenido de la pieza")).toHaveValue("Inscripción 2");
+  await expect(page.locator("main[data-ready='true']")).toBeVisible();
+  const texts = await page.evaluate(key => Object.values(JSON.parse(localStorage.getItem(key)!).pieces)
+    .map(piece => (piece as {text?: string}).text).filter(Boolean), DRAFT_STORAGE_KEY);
+  expect(texts).toEqual(Array.from({length: 6}, (_, i) => "Inscripción " + (i + 1)));
 });
 
 test("edita la franja base y duplica un vector de color sin modificar su par", async ({page})=>{
@@ -375,7 +488,8 @@ test("edita la franja base y duplica un vector de color sin modificar su par", a
   await expect(panel).toHaveAttribute("title","Franja del modelo");
   await panel.getByRole("button",{name:"Color",exact:true}).click();
   await panel.getByLabel("Relleno").click();
-  await page.getByLabel("Hexadecimal").fill("#ab258c");
+  await page.getByLabel("Tono",{exact:true}).fill("320");
+  const {hex:fill}=await readInk(page);
   await page.getByRole("button",{name:"Aplicar color",exact:true}).click();
   await panel.getByLabel("Cerrar menú").click();
   await page.getByRole("button",{name:"Colores",exact:true}).click();
@@ -389,7 +503,7 @@ test("edita la franja base y duplica un vector de color sin modificar su par", a
   await selectAt(449,321);
   await expect(panel).toHaveAttribute("title","Franja del color 5 · dorso");
   const draft=await page.evaluate(key=>JSON.parse(localStorage.getItem(key)!),DRAFT_STORAGE_KEY);
-  expect(draft.pieces["base-1-0"].color).toBe("#ab258c");
+  expect(draft.pieces["base-1-0"].color).toBe(fill);
   expect(Object.entries(draft.pieces).filter(([id])=>id.startsWith("accent-1-0:")).map(([,p])=>p))
     .toEqual([expect.objectContaining({hidden:true})]);
 });
@@ -467,14 +581,31 @@ test("edita la paleta en un celular pequeño",async({page})=>{
   const add=await page.getByRole("button",{name:"Agregar color",exact:true}).boundingBox();
   const shuffle=await page.getByRole("button",{name:"Cambiar combinación"}).boundingBox();
   expect(shuffle!.y).toBeGreaterThanOrEqual(add!.y+add!.height);
-  await page.getByLabel("Color de paleta · Principal").click();
-  const picker=page.getByRole("dialog",{name:"Editar color · Principal"});
+  await page.getByLabel("Color de paleta · Fondo o Base").click();
+  const picker=page.getByRole("dialog",{name:"Editar color · Fondo o Base"});
   await expect(picker).toBeInViewport({ratio:1});
-  await picker.getByRole("button",{name:"Elegir #2563eb"}).click();
-  await picker.locator(".ink-pad").click({position:{x:50,y:30}});
-  await picker.getByLabel(/Opacidad ·/).press("Home");
-  await expect(picker.getByLabel("Hexadecimal")).toHaveValue(/^#[a-f0-9]{6}00$/);
-  await picker.getByRole("button",{name:"Aplicar color",exact:true}).click();
+  const tones=picker.getByRole("group",{name:"Variaciones del color"});
+  await expect(tones.locator("small")).toHaveText(["Más claro","Claro","Actual","Oscuro","Más oscuro"]);
+  const toneBox=(await tones.boundingBox())!;
+  const padBox=(await picker.getByLabel("Saturación y brillo").boundingBox())!;
+  expect(toneBox.y+toneBox.height).toBeLessThan(padBox.y);
+  await expect(picker.getByText("Tonos sugeridos")).toHaveCount(0);
+  await expect(picker.getByRole("button",{name:/^Elegir #/})).toHaveCount(0);
+  await picker.getByLabel("Saturación y brillo").click({position:{x:70,y:32}});
+  await picker.getByLabel("Tono",{exact:true}).press("ArrowRight");
+  await expect(picker.getByLabel(/Opacidad/)).toHaveCount(0);
+  await expect(picker.getByLabel("Hexadecimal")).toHaveCount(0);
+  const apply=picker.getByRole("button",{name:"Aplicar color",exact:true});
+  const applyBox=(await apply.boundingBox())!;
+  const usedBox=(await picker.locator(".ink-used-section").boundingBox())!;
+  expect(applyBox.width).toBeCloseTo(padBox.width,0);
+  expect(applyBox.y-usedBox.y-usedBox.height).toBeGreaterThanOrEqual(16);
+  const swatch=picker.getByRole("button",{name:/^Copiar #/}).first();
+  const buttonBox=(await swatch.boundingBox())!;
+  const iconBox=(await swatch.locator("svg").boundingBox())!;
+  expect(iconBox.x+iconBox.width/2).toBeCloseTo(buttonBox.x+buttonBox.width/2,0);
+  expect(iconBox.y+iconBox.height/2).toBeCloseTo(buttonBox.y+buttonBox.height/2,0);
+  await apply.click();
   await expect(page.getByLabel("Cerrar colores")).toBeVisible();
 });
 
@@ -549,4 +680,221 @@ test("el catálogo mantiene su tamaño al pasar de franjas a banderas en celular
     expect((await panel.boundingBox())!.width).toBeGreaterThanOrEqual(300);
     await expect(panel.getByRole("button",{name:"Giro"})).toBeInViewport({ratio:1});
   }
+});
+
+for (const width of [390, 1440]) {
+  test(`historial y restablecimiento del primer modelo en ${width}px`, async ({page}) => {
+    await page.setViewportSize({width, height:850});
+    await page.goto("/disenar");
+    const button = (name:string) => page.getByRole("button",{name,exact:true});
+    const stored = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)!), DRAFT_STORAGE_KEY);
+    const choose = async (model:string) => {
+      if (width < 1100) await button("Diseños prearmados").click();
+      await button(model).click();
+    };
+    await expect(button("Deshacer")).toBeDisabled();
+    await choose("Elegir modelo 2: Tribuna");
+    const original = await stored();
+    await choose("Elegir modelo 3: Órbita");
+    await button("Agregar texto").click();
+    await button("Cerrar menú").click();
+    await button("Deshacer").click();
+    await expect.poll(async () => Object.values((await stored()).pieces).some(p => (p as {text?:string}).text === "Nuevo texto")).toBe(false);
+    await button("Rehacer").click();
+    await expect.poll(async () => Object.values((await stored()).pieces).some(p => (p as {text?:string}).text === "Nuevo texto")).toBe(true);
+    await page.reload();
+    await button("Restablecer diseño inicial").click();
+    await expect.poll(stored).toEqual(original);
+    await button("Deshacer").click();
+    await expect.poll(async () => (await stored()).modelId).toBe(3);
+    await button("Rehacer").click();
+    await expect.poll(stored).toEqual(original);
+    await expect(button("Restablecer diseño inicial")).toBeInViewport();
+  });
+}
+
+test("cuentagotas de la plantilla, RGB de imprenta y tonos", async ({page})=>{
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto("/disenar");
+  await page.locator(".konva-wrap canvas").first().waitFor();
+  await page.locator('input[type=file]').setInputFiles({name:"verde.svg",mimeType:"image/svg+xml",buffer:Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60"><rect width="60" height="60" fill="#16a761"/></svg>')});
+  const canvas=page.locator(".konva-wrap canvas").first();
+  const locate=()=>canvas.evaluate((el:HTMLCanvasElement)=>{
+    const rect=el.getBoundingClientRect();
+    const pixels=el.getContext("2d")!.getImageData(0,0,el.width,el.height).data;
+    for(let y=3;y<el.height;y+=5)for(let x=3;x<el.width;x+=5){
+      const i=4*(y*el.width+x);
+      if(pixels[i]===22&&pixels[i+1]===167&&pixels[i+2]===97)
+        return {x:rect.x+(x+1)*rect.width/el.width,y:rect.y+(y+1)*rect.height/el.height};
+    }
+    return null;
+  });
+  await expect.poll(locate).not.toBeNull();
+  const point=(await locate())!;
+  await page.getByRole("button",{name:"Colores",exact:true}).click();
+  await page.getByLabel("Color de paleta · Fondo o Base").click();
+  const pad=page.getByLabel("Saturación y brillo");
+  const apply=page.getByRole("button",{name:"Aplicar color",exact:true});
+  await expect(apply).toHaveCSS("cursor","pointer");
+  const restingColor=await apply.evaluate(button=>getComputedStyle(button).backgroundColor);
+  await apply.hover();
+  await expect(apply).not.toHaveCSS("background-color",restingColor);
+  const box=(await pad.boundingBox())!;
+  await pad.click({position:{x:box.width-5,y:box.height-20}});
+  const warning=page.getByText("Colores muy oscuros suelen imprimirse en negro, te recomendamos aclararlo, para que no se pierda");
+  await expect(warning).toBeVisible();
+  await expect(warning).toHaveCSS("color","rgb(180, 35, 24)");
+  expect(await pad.boundingBox()).toEqual(box);
+  await expect(apply).toBeEnabled();
+  await page.getByRole("button",{name:"Más oscuro",exact:true}).click();
+  const dark=await readInk(page);
+  await apply.click();
+  await expect.poll(()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)!).cupColor,DRAFT_STORAGE_KEY)).toBe(dark.hex);
+  await page.getByLabel("Color de paleta · Fondo o Base").click();
+  await page.getByLabel("Cuentagotas de la plantilla").click();
+  await page.mouse.move(point.x,point.y);
+  const lens=page.locator(".ink-sampling-lens");
+  await expect(lens).toBeVisible();
+  const lensBox=(await lens.boundingBox())!;
+  expect(lensBox.x+lensBox.width/2).toBeCloseTo(point.x,0);
+  expect(lensBox.y+lensBox.height/2).toBeCloseTo(point.y,0);
+  expect(await lens.locator("canvas").evaluate((canvas:HTMLCanvasElement)=>{
+    const center=Math.floor(canvas.width/2);
+    return Array.from(canvas.getContext("2d")!.getImageData(center,center,1,1).data);
+  })).toEqual([22,167,97,255]);
+  await page.mouse.click(point.x,point.y);
+  await expect(lens).toHaveCount(0);
+  await expect(selectedInk(page)).toHaveCSS("background-color","rgb(22, 167, 97)");
+  await expect(page.getByLabel("Saturación y brillo")).toBeVisible();
+  await expect(page.getByText("Colores que se están usando")).toBeVisible();
+  await expect(page.locator(".ink-tones button")).toHaveCount(4);
+  await apply.click();
+});
+
+test("amplía franjas y laureles y busca banderas y emojis",async({page})=>{
+  await page.goto("/disenar");
+  await page.getByRole("button",{name:"Agregar detalles"}).click();
+  const dialog=page.getByRole("dialog",{name:"Catálogo de detalles"});
+  for(const name of ["Franjas y trazos","Laureles"]){
+    await dialog.getByRole("tab",{name}).click();
+    await expect(dialog.locator(".detail-grid button:not(.detail-more)")).toHaveCount(8);
+    await expect(dialog.locator(".detail-card > span")).toHaveCount(0);
+    const more=dialog.getByRole("button",{name:"Cargar más"});
+    await more.click();
+    if(name==="Franjas y trazos")await more.click();
+    await expect(dialog.locator(".detail-card svg path")).toHaveCount(name==="Laureles"?12:20);
+    expect(await dialog.locator(".detail-grid").evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(" ").length)).toBeLessThanOrEqual(4);
+    await expect(more).toHaveCount(0);
+  }
+  await dialog.getByRole("tab",{name:"Emoticones"}).click();
+  await dialog.getByRole("searchbox").fill("astronauta");
+  const astronaut=dialog.getByRole("button",{name:/astronauta/i}).first();
+  await expect(astronaut).toBeVisible();
+  await expect(astronaut).not.toContainText(/astronauta/i);
+  const flatEmoji=astronaut.locator("img");
+  await expect(flatEmoji).toHaveAttribute("src",/\/emojis\/[a-f0-9-]+$/);
+  await expect.poll(()=>flatEmoji.evaluate((image:HTMLImageElement)=>image.naturalWidth)).toBeGreaterThan(0);
+  const canvas=page.locator(".konva-wrap canvas").first();
+  const before=await canvas.evaluate((image:HTMLCanvasElement)=>image.toDataURL());
+  await astronaut.click();
+  await expect.poll(()=>canvas.evaluate((image:HTMLCanvasElement)=>image.toDataURL())).not.toBe(before);
+  await page.getByRole("button",{name:"Agregar detalles"}).click();
+  await dialog.getByRole("tab",{name:"Banderas"}).click();
+  await dialog.getByRole("searchbox").fill("argentina");
+  const argentina=dialog.getByRole("button",{name:"Argentina",exact:true});
+  const card=(await argentina.boundingBox())!;
+  for(const part of [argentina.locator(".flag-sample"),argentina.getByText("Argentina",{exact:true})]){
+    const box=(await part.boundingBox())!;
+    expect(box.x+box.width/2).toBeCloseTo(card.x+card.width/2,0);
+  }
+  await dialog.getByRole("searchbox").fill("japon");
+  expect((await page.request.get("/flags/jp")).headers()["content-type"]).toContain("image/svg+xml");
+  await dialog.getByRole("button",{name:"Japón"}).click();
+  await expect.poll(()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)!).details.at(-1).symbol,DRAFT_STORAGE_KEY)).toBe("flag:jp");
+});
+
+test("procesa una imagen transparente con IA y restaura el original",async({page})=>{
+  await page.setViewportSize({width:390,height:784});
+  await page.goto("/disenar");
+  const source=await page.evaluate(()=>{
+    const canvas=document.createElement("canvas");
+    canvas.width=48;canvas.height=32;
+    const ctx=canvas.getContext("2d")!;
+    ctx.fillStyle="#14315c";ctx.fillRect(6,4,36,24);
+    ctx.fillStyle="#edf6ff";ctx.font="bold 10px sans-serif";ctx.fillText("VG",15,19);
+    return canvas.toDataURL().split(",")[1];
+  });
+  await page.locator("input[type=file]").setInputFiles({name:"logo.png",mimeType:"image/png",buffer:Buffer.from(source,"base64")});
+  const inspector=page.getByRole("complementary",{name:"Editar pieza"});
+  await inspector.getByRole("button",{name:"Editar",exact:true}).click();
+  await inspector.getByRole("button",{name:"Mejorar imagen"}).click();
+  const dialog=page.getByRole("dialog",{name:"Mejorar imagen"});
+  await expect(dialog.getByText("48 × 32 px",{exact:true})).toBeVisible();
+  await expect(dialog.getByText("Con transparencia",{exact:false})).toBeVisible();
+  await dialog.getByRole("button",{name:"Aumentar resolución 2×"}).click();
+  await expect(dialog.getByText("96 × 64 px",{exact:true})).toBeVisible({timeout:40_000});
+  await dialog.getByRole("button",{name:"Antes",exact:true}).click();
+  await expect(dialog.getByAltText("Imagen original")).toBeVisible();
+  await dialog.getByRole("button",{name:"Después",exact:true}).click();
+  await expect(dialog.getByRole("button",{name:/descargar/i})).toHaveCount(0);
+  const alpha=await dialog.getByAltText("Vista previa de la imagen").evaluate(async(img:HTMLImageElement)=>{
+    await img.decode();
+    const c=document.createElement("canvas");
+    c.width=img.naturalWidth;c.height=img.naturalHeight;
+    const ctx=c.getContext("2d")!;
+    ctx.drawImage(img,0,0);
+    return [ctx.getImageData(0,0,1,1).data[3],ctx.getImageData(25,20,1,1).data[3]];
+  });
+  expect(alpha).toEqual([0,255]);
+  await dialog.getByRole("button",{name:"Aplicar al diseño"}).click();
+  await page.reload();
+  const stage=page.locator(".konva-wrap .konvajs-content");
+  await expect(stage).toBeVisible();
+  const bounds=(await stage.boundingBox())!;
+  await expect(async()=>{
+    await stage.click({position:{x:bounds.width*550/720,y:bounds.height*100/560}});
+    await expect(inspector.getByRole("button",{name:"Editar",exact:true})).toBeVisible({timeout:400});
+  }).toPass({timeout:8_000});
+  await inspector.getByRole("button",{name:"Editar",exact:true}).click();
+  await inspector.getByRole("button",{name:"Mejorar imagen"}).click();
+  await expect(dialog.getByText("96 × 64 px",{exact:true})).toBeVisible();
+  await dialog.getByRole("button",{name:"Restaurar imagen original"}).click();
+  await expect(dialog.getByText("48 × 32 px",{exact:true})).toBeVisible();
+  await dialog.getByRole("button",{name:"Aplicar al diseño"}).click();
+  await inspector.getByRole("button",{name:"Mejorar imagen"}).click();
+  await expect(dialog.getByText("48 × 32 px",{exact:true})).toBeVisible();
+});
+
+test("confirma el recorte antes de modificar los píxeles de una imagen opaca",async({page})=>{
+  await page.goto("/disenar");
+  const source=await page.evaluate(()=>{
+    const canvas=document.createElement("canvas");
+    canvas.width=160;canvas.height=120;
+    const ctx=canvas.getContext("2d")!;
+    ctx.fillStyle="#fafafa";ctx.fillRect(0,0,160,120);
+    ctx.fillStyle="#971816";ctx.beginPath();ctx.ellipse(80,59,35,42,0,0,2*Math.PI);ctx.fill();
+    ctx.fillStyle="white";ctx.font="bold 22px sans-serif";ctx.fillText("VG",63,65);
+    return canvas.toDataURL("image/jpeg").split(",")[1];
+  });
+  await page.locator("input[type=file]").setInputFiles({name:"escudo.jpg",mimeType:"image/jpeg",buffer:Buffer.from(source,"base64")});
+  const inspector=page.getByRole("complementary",{name:"Editar pieza"});
+  await inspector.getByRole("button",{name:"Editar",exact:true}).click();
+  await inspector.getByRole("button",{name:"Mejorar imagen"}).click();
+  const dialog=page.getByRole("dialog",{name:"Mejorar imagen"});
+  await expect(dialog.getByText("Sin transparencia",{exact:false})).toBeVisible();
+  await dialog.getByRole("button",{name:"Eliminar fondo"}).click();
+  await dialog.getByRole("button",{name:"Conservar fondo"}).click();
+  await expect(dialog.getByRole("button",{name:"Aplicar al diseño"})).toBeDisabled();
+  await dialog.getByRole("button",{name:"Eliminar fondo"}).click();
+  await dialog.getByRole("button",{name:"Confirmar eliminación"}).click();
+  await expect(dialog.getByText("Con transparencia",{exact:false})).toBeVisible({timeout:40_000});
+  const alpha=await dialog.getByAltText("Vista previa de la imagen").evaluate(async(img:HTMLImageElement)=>{
+    await img.decode();
+    const c=document.createElement("canvas");c.width=160;c.height=120;
+    const ctx=c.getContext("2d")!;
+    ctx.drawImage(img,0,0);
+    return [ctx.getImageData(0,0,1,1).data[3],ctx.getImageData(80,60,1,1).data[3]];
+  });
+  expect(alpha[0]).toBeLessThan(10);
+  expect(alpha[1]).toBeGreaterThan(230);
 });

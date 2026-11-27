@@ -1,5 +1,8 @@
 import Image from "next/image";
 import Link from "next/link";
+import { DesignStart } from "@/components/design-start";
+import cupFront from "../../public/vaso-frente.png";
+import cupBack from "../../public/vaso-dorso.png";
 
 const steps = [
   ["01", "Armá", "Elegí colores, escribí la promo y cargá los nombres."],
@@ -15,9 +18,7 @@ export default function Home() {
           <Image src="/logo-vasoguira.png" alt="Vaso Güira" width={172} height={70} priority />
         </Link>
         <nav aria-label="Navegación principal">
-          <a href="#como-funciona">Cómo funciona</a>
-          <Link href="/admin">Equipo</Link>
-          <Link className="nav-cta" href="/disenar">Empezar diseño</Link>
+          <DesignStart className="nav-cta" label="Diseñar mi vaso" />
         </nav>
       </header>
 
@@ -27,14 +28,14 @@ export default function Home() {
           <h1>El vaso de<br /><span>tu curso.</span></h1>
           <p className="hero-lead">Combiná los colores de la promo, sumá los nombres y girá el vaso para ver cómo queda.</p>
           <div className="hero-actions">
-            <Link className="button button-primary" href="/disenar">Diseñar mi vaso <span>↗</span></Link>
+            <DesignStart className="button button-primary" label="Diseñar mi vaso" />
             <a className="text-link" href="#como-funciona">Ver cómo funciona ↓</a>
           </div>
         </div>
         <figure className="product-study">
           <div className="product-pair">
-            <Image src="/vaso-frente.png" width={796} height={756} alt="Frente del vaso de Emi, con el año de la promo" priority />
-            <Image src="/vaso-dorso.png" width={796} height={756} alt="Dorso del mismo vaso con la frase de la promoción" />
+            <Image src={cupFront} sizes="(max-width: 950px) 50vw, 25vw" alt="Frente del vaso de Emi, con el año de la promo" priority />
+            <Image src={cupBack} sizes="(max-width: 950px) 50vw, 25vw" alt="Dorso del mismo vaso con la frase de la promoción" />
           </div>
           <figcaption><strong>Vaso Güira de egresados</strong><span>Frente y dorso</span></figcaption>
         </figure>

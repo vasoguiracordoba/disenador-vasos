@@ -15,7 +15,7 @@ export const detailKinds = ["line", "laurel", "emoji", "flag"] as const;
 export type DetailKind = (typeof detailKinds)[number];
 
 const designDetailSchema = z.object({
-  id: z.string(), kind: z.enum(detailKinds), label: z.string().max(80), symbol: z.string().max(20),
+  id: z.string(), kind: z.enum(detailKinds), label: z.string().max(160), symbol: z.string().max(20),
   color: z.string().regex(/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i), x: z.number(), y: z.number(),
   size: z.number().min(18).max(180), rotation: z.number().min(-180).max(180),
 });
@@ -23,7 +23,7 @@ export type DesignDetail = z.infer<typeof designDetailSchema>;
 const pieceStyle = z.object({
   vectorPath:z.string().max(360000).optional(),
   paletteIndex:z.number().int().nonnegative().optional(),
-  asset:z.string().optional(), shadowOpacity:z.number().optional(), shadowBlur:z.number().optional(), shadowY:z.number().optional(),
+  asset:z.string().optional(), originalAsset:z.string().optional(), shadowOpacity:z.number().optional(), shadowBlur:z.number().optional(), shadowY:z.number().optional(),
   vertical:z.boolean().optional(), border:z.string().optional(), borderWidth:z.number().optional(),
   shadow:z.string().optional(), shadowOffset:z.number().optional(), thickness:z.number().optional(),
   curve:z.number().min(-100).max(100).optional(),
@@ -41,9 +41,14 @@ export function textKey(id:string): TextKey | undefined {
 }
 
 export const designDraftSchema = z.object({
+  initialTemplate: z.object({
+    modelId: z.number().int().min(1).max(23),
+    colors: z.array(z.string().regex(/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i)).min(4),
+    paletteLinks: z.record(z.string(), z.number().int().nonnegative()).optional(),
+  }).optional(),
   additionalColors:z.array(z.string().regex(/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i)).default([]),
   paletteLinks:z.record(z.string(),z.number().int().nonnegative()).optional(),
-  edition:z.literal(1).optional(),
+  edition:z.literal([1, 2, 3, 4]).optional(),
   templateApplied:z.boolean().optional(),
   promoYear: z.string().max(4), studentName: z.string().max(36), specialty: z.string().max(50),
   modelId: z.number().int().min(1).max(23), headline: z.string().max(36), slogan: z.string().max(80),
@@ -60,6 +65,16 @@ export type DesignDraft = z.infer<typeof designDraftSchema>;
 
 export function designPalette(draft:DesignDraft) {
   return [draft.cupColor,draft.secondaryColor,draft.printColor,draft.extraColor,...draft.additionalColors];
+}
+
+export function artworkInk(draft: DesignDraft, slot: number) {
+  const color = designPalette(draft)[slot];
+  if (!draft.edition || draft.edition === 1 || slot === 0 || slot > 3 || color !== draft.cupColor) return color;
+  const [r, g, b] = [1, 3, 5].map(offset => parseInt(color.slice(offset, offset + 2), 16));
+  const light = .213 * r + .715 * g + .072 * b > 135;
+  if (slot === 2) return light ? "#182536" : "#ffffff";
+  const accents = draft.additionalColors.filter(ink => ink !== draft.cupColor);
+  return slot === 1 ? accents[0] ?? (light ? "#b2bfce" : "#35465e") : accents[1] ?? (light ? "#405977" : "#879fbd");
 }
 
 export function withPalette(draft:DesignDraft, colors:string[]):DesignDraft {

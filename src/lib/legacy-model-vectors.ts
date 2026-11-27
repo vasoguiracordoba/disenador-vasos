@@ -1,6 +1,6 @@
 type Rectangle = {kind:"rect";width:number;height:number};
 type Path = {kind:"line"|"polygon";points:number[];thickness:number};
-export type ModelVector = {x:number;y:number;label:string;slot:number} & (Rectangle|Path);
+export type ModelVector = {x:number;y:number;label:string;slot:number} & (Rectangle|Path|{kind:"path";data:string});
 
 function band(x:number,y:number,width:number,height:number):ModelVector {
   return {kind:"rect",label:"Franja del modelo",slot:1,x,y,width,height};

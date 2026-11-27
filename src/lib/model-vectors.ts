@@ -1,4 +1,6 @@
 import {modelVector as legacyVector,vectorIds as legacyIds,type ModelVector} from "./legacy-model-vectors";
+import { continuousMotifs, creativeAccent, creativeMotifs } from "./creative-motifs";
+import {wraps, wrapInlay} from "./wrap-motifs";
 export type {ModelVector} from "./legacy-model-vectors";
 
 type Profile = "level"|"chevron"|"arc"|"sweep"|"wave"|"relief";
@@ -73,7 +75,12 @@ const uniforms=[
 
 export function vectorIds(model:number,colorCount:number,edition?:number) {
   if (!edition) return legacyIds(model,colorCount);
-  return [...uniforms[model-1].panels.map((_,i)=>`base-${model}-${i}`),
+  if (edition === 4) return [
+    ...wraps[model-1].pieces.map((_,i) => `base-${model}-${i}`),
+    ...Array.from({length:colorCount},(_,i) => `accent-${model}-${2*i}`),
+  ];
+  const panels = edition === 3 ? continuousMotifs[model-1] : edition === 2 ? creativeMotifs[model-1] : uniforms[model-1].panels;
+  return [...panels.map((_,i)=>`base-${model}-${i}`),
     ...Array.from({length:colorCount*2},(_,i)=>`accent-${model}-${i}`)];
 }
 
@@ -82,6 +89,16 @@ export function modelVector(id:string,model:number,colorCount:number,edition?:nu
   const match=/^(base|accent)-(\d+)-(\d+)(?::[\w-]+)?$/.exec(id);
   if(!match || Number(match[2])!==model) return;
   const index=Number(match[3]), uniform=uniforms[model-1];
+  if (edition === 4) {
+    if (match[1] === "base") return wraps[model-1].pieces[index];
+    if (index % 2 === 0 && index / 2 < colorCount) return wrapInlay(model,index / 2,colorCount);
+    return;
+  }
+  if (edition === 2 || edition === 3) {
+    if (match[1] === "base") return (edition === 3 ? continuousMotifs : creativeMotifs)[model-1][index];
+    if (index < colorCount * 2) return creativeAccent(index);
+    return;
+  }
   if(match[1]==="base") return uniform.panels[index];
   const color=Math.floor(index/2), face=index%2;
   if(color>=colorCount) return;

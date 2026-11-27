@@ -1,4 +1,7 @@
 const strokes: Record<string,string> = {
+  Cuentagotas: "m14 6 4 4M4 19l2-5L17 3a2 2 0 0 1 3 3L9 17l-5 2ZM13 5l6 6",
+  Deshacer: "M9 5 3 11l6 6M3 11h10a7 7 0 0 1 7 7",
+  Rehacer: "m15 5 6 6-6 6m6-6H11a7 7 0 0 0-7 7",
   Ampliar: "M9 3H3v6m0-6 7 7m5 11h6v-6m0 6-7-7",
   Texto: "M4 7V4h16v3M12 4v16m-4 0h8",
   Imagen: "M12 4H4a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h15a1 1 0 0 0 1-1v-7M3 17l5-5 4 4 3-3 5 5M8 8h.2M18 2v7m-3.5-3.5h7",
