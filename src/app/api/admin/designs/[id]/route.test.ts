@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from "vitest";
-import { DELETE } from "./route";
+import { DELETE, PATCH } from "./route";
 
 const { createClient, deleteOrderImage, driveConfig, driveAccess } = vi.hoisted(() => ({
   createClient: vi.fn(),
@@ -13,6 +13,7 @@ vi.mock("@/lib/order-images", () => ({ deleteOrderImage }));
 vi.mock("@/lib/admin-access", () => import("../../../../../lib/admin-access"));
 vi.mock("@/lib/order-layers", () => import("../../../../../lib/order-layers"));
 vi.mock("@/lib/order-status", () => import("../../../../../lib/order-status"));
+vi.mock("@/lib/production-admin", () => import("../../../../../lib/production-admin"));
 vi.mock("@/lib/production-drive", async () => ({
   ...await import("../../../../../lib/production-drive"),
   driveConfig,
@@ -20,6 +21,7 @@ vi.mock("@/lib/production-drive", async () => ({
 }));
 
 const id = "00000000-0000-4000-8000-000000000001";
+const activityRevision = "00000000-0000-4000-8000-000000000002";
 const updatedAt = "2026-11-30T10:00:00+00:00";
 const hash = "a".repeat(64);
 const imagePath = id + "/latest.template.png";
@@ -48,15 +50,16 @@ function setup(email = "vasoguiracordoba@gmail.com", status = "solicitado") {
     update: () => claimQuery,
     delete: () => ({ eq: () => ({ eq: removeRow }) }),
   }));
-  createClient.mockReturnValue({
+  const client = {
     auth: { getClaims: async () => ({ data: { claims: { email, app_metadata: { provider: "google" }, amr: [{ method: "oauth" }] } } }) },
     from,
     storage: { from: () => ({ remove: removeLegacy }) },
-  });
+  };
+  createClient.mockReturnValue(client);
   const request = (token?: string) => DELETE(new Request("http://localhost/api/admin/designs/" + id, {
     method: "DELETE", headers: token ? { Authorization: "Bearer " + token } : {}, body: JSON.stringify({ updatedAt }),
   }), { params: Promise.resolve({ id }) });
-  return { request, from, claim, removeLegacy, removeRow, readExports, setFolder: (folder: string) => { order.production_folder_id = folder; } };
+  return { request, from, client, claim, removeLegacy, removeRow, readExports, setFolder: (folder: string) => { order.production_folder_id = folder; } };
 }
 
 it("protege el borrado de pedidos en el servidor", async () => {
@@ -65,6 +68,25 @@ it("protege el borrado de pedidos en el servidor", async () => {
   expect((await request("token")).status).toBe(403);
   expect(from).not.toHaveBeenCalled();
   expect(deleteOrderImage).not.toHaveBeenCalled();
+});
+
+it("solo reconoce la revisión abierta por una sesión del equipo", async () => {
+  const request = (token?: string) => PATCH(new Request("http://localhost/api/admin/designs/" + id, {
+    method: "PATCH", headers: token ? { Authorization: "Bearer " + token } : {},
+    body: JSON.stringify({ activityRevision }),
+  }), { params: Promise.resolve({ id }) });
+  const { from } = setup("otro@example.com");
+  expect((await request()).status).toBe(403);
+  expect((await request("token-ajeno")).status).toBe(403);
+  expect(from).not.toHaveBeenCalled();
+
+  const { client } = setup();
+  const query = { eq: vi.fn().mockReturnThis(), not: vi.fn().mockResolvedValue({ error: null }) };
+  const update = vi.fn().mockReturnValue(query);
+  createClient.mockReturnValue({ ...client, from: () => ({ update }) });
+  expect((await request("token-equipo")).status).toBe(204);
+  expect(update).toHaveBeenCalledExactlyOnceWith({ unread_activity: null });
+  expect(query.eq.mock.calls).toEqual([["id", id], ["activity_revision", activityRevision]]);
 });
 
 it("no borra archivos cuando el pedido cambió antes de confirmar", async () => {

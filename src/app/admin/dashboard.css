@@ -115,6 +115,7 @@
 }
 
 .orders-list-panel {
+  container: orders-list / inline-size;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -238,16 +239,53 @@
 }
 
 .orders-filters {
+  --orders-filter-gap: 12px;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  padding: clamp(14px, 2vw, 22px);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--orders-filter-gap);
+  padding: clamp(12px, 2vw, 20px);
+  background: #f8fafd;
 }
 
 .orders-search,
+.orders-filter-dates,
 .orders-filter-actions,
 .orders-filters>.orders-feedback {
   grid-column: 1 / -1;
+}
+
+.orders-filter-dates {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--orders-filter-gap);
+}
+
+.orders-admin .orders-filter-dates input {
+  padding-inline: 8px;
+  font-size: .9375rem;
+  font-variant-numeric: tabular-nums;
+}
+
+@container orders-list (min-width: 650px) {
+  .orders-filters {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) minmax(290px, 2.15fr);
+  }
+
+  .orders-filter-dates {
+    grid-column: auto;
+    padding-inline-start: var(--orders-filter-gap);
+    border-inline-start: 1px solid var(--orders-line);
+  }
+}
+
+@container orders-list (min-width: 1020px) {
+  .orders-filters {
+    grid-template-columns: minmax(244px, 1.65fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(310px, 2.1fr);
+  }
+
+  .orders-search {
+    grid-column: auto;
+  }
 }
 
 .orders-search-input {
@@ -257,8 +295,9 @@
 
 .orders-search-input svg {
   position: absolute;
-  top: 13px;
+  top: 50%;
   left: 11px;
+  translate: 0 -50%;
   color: #506b8b;
   pointer-events: none;
 }
@@ -424,6 +463,38 @@
   font-family: ui-monospace, Consolas, monospace;
   color: #486484;
   font-size: .75rem;
+}
+
+.orders-contact-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 9px;
+}
+
+.orders-activity {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: #d9f2ee;
+  color: #0b594d;
+  font-size: .6875rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.orders-activity[data-activity="customer_edit"] {
+  background: #fff0d8;
+  color: #774509;
+}
+
+.orders-activity svg {
+  flex: none;
+  width: 12px;
+  height: 12px;
 }
 
 .orders-row time {
@@ -650,8 +721,13 @@
   color: var(--orders-ink);
 }
 
-.orders-filter-status select:not(:disabled) {
+.orders-filters select:not(:disabled) {
   cursor: pointer;
+}
+
+.orders-filters select:has(option:checked:not([value=""])) {
+  background-color: var(--orders-tint);
+  border-color: #7296c2;
 }
 
 @supports selector(::picker(select)) {
@@ -1195,16 +1271,6 @@
   outline-offset: 2px;
 }
 
-@media (min-width: 1240px) {
-  .orders-filters {
-    grid-template-columns: minmax(180px, 1.6fr) repeat(3, minmax(116px, 1fr));
-  }
-
-  .orders-search {
-    grid-column: auto;
-  }
-}
-
 @media (max-width: 960px) {
   .orders-frame {
     width: min(100% - 36px, 735px);
@@ -1254,11 +1320,13 @@
   }
 
   .orders-filters {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    --orders-filter-gap: 8px;
+    padding: 10px 12px;
   }
 
-  .orders-filter-status {
-    grid-column: 1 / -1;
+  .orders-admin .orders-filters :is(input, select) {
+    min-height: 40px;
+    padding-block: 7px;
   }
 
   .orders-filter-actions {
@@ -1348,19 +1416,8 @@
 }
 
 @media (max-width: 360px) {
-  .orders-admin input[type="date"] {
+  .orders-admin .orders-filter-dates input {
     font-size: .875rem;
-  }
-}
-
-@media (max-width: 520px) and (max-height: 740px) {
-  .orders-filters {
-    gap: 8px;
-    padding-block: 10px;
-  }
-
-  .orders-filters :is(.orders-search, .orders-filter-status) {
-    grid-column: auto;
   }
 }
 
@@ -1391,7 +1448,7 @@
   }
 
   .orders-filters {
-    gap: 8px;
+    --orders-filter-gap: 8px;
     padding-block: 10px;
   }
 
@@ -1400,17 +1457,16 @@
   }
 }
 
-@media (min-width: 550px) and (max-width: 960px) and (max-height: 470px) {
-  .orders-filters {
-    grid-template-columns: minmax(140px, 1.6fr) repeat(3, minmax(98px, 1fr));
-  }
+@media (min-width: 681px) and (max-width: 960px) and (max-height: 470px) {
+  @container orders-list (min-width: 640px) {
+    .orders-filters {
+      grid-template-columns: minmax(140px, 1fr) minmax(0, .8fr) minmax(0, 1fr) minmax(240px, 1.75fr);
+    }
 
-  .orders-search {
-    grid-column: auto;
-  }
-
-  .orders-admin input[type="date"] {
-    font-size: .875rem;
+    .orders-search,
+    .orders-filter-dates {
+      grid-column: auto;
+    }
   }
 
   .orders-list-summary span {

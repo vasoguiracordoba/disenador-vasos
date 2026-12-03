@@ -5,9 +5,26 @@ import { deleteOrderImage } from "@/lib/order-images";
 import { orderLayerPath } from "@/lib/order-layers";
 import { canDeleteOrder } from "@/lib/order-status";
 import { deleteProductionFolder, driveAccess, driveConfig, DriveError } from "@/lib/production-drive";
+import { productionAdmin } from "@/lib/production-admin";
 
 const confirmation = z.object({ updatedAt: z.iso.datetime({ offset: true }) });
 export const maxDuration = 180;
+
+export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
+  const { id } = await context.params;
+  const payload = z.object({ activityRevision: z.uuid() }).safeParse(await request.json().catch(() => null));
+  if (!z.uuid().safeParse(id).success || !payload.success) return new Response(null, { status: 400 });
+
+  try {
+    const db = await productionAdmin(request);
+    if (!db) return new Response(null, { status: 403 });
+    const { error } = await db.from("design_orders").update({ unread_activity: null })
+      .eq("id", id).eq("activity_revision", payload.data.activityRevision).not("unread_activity", "is", null);
+    return new Response(null, { status: error ? 503 : 204 });
+  } catch {
+    return new Response(null, { status: 503 });
+  }
+}
 
 export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
   const token = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];

@@ -45,10 +45,17 @@ for (const native of [true, false]) {
     }, { sessionKey, session, native });
     await page.route(`${supabase.origin}/auth/v1/user`, route => route.fulfill({ json: user, headers: requestHeaders }));
     let showOrders = native;
-    await page.route(`${supabase.origin}/rest/v1/design_orders?*`, route => route.fulfill({
-      headers: { ...requestHeaders, "content-range": showOrders ? "0-0/1" : "*/0" },
-      json: showOrders ? (route.request().headers().accept?.includes("vnd.pgrst.object") ? row : [row]) : [],
-    }));
+    let activity: "new" | "customer_edit" | null = null;
+    const activityRevision = "00000000-0000-4000-8000-000000000002";
+    await page.route(`${supabase.origin}/rest/v1/design_orders?*`, route => {
+      const filter = new URL(route.request().url()).searchParams.get("unread_activity");
+      const include = showOrders && (!filter || filter === `eq.${activity}`);
+      const order = { ...row, unread_activity: activity, activity_revision: activityRevision };
+      return route.fulfill({
+        headers: { ...requestHeaders, "content-range": include ? "0-0/1" : "*/0" },
+        json: include ? (route.request().headers().accept?.includes("vnd.pgrst.object") ? order : [order]) : [],
+      });
+    });
     await page.route(`**${imagePath}`, route => route.fulfill({ contentType: "image/png", body: png }));
     await page.route(`**/api/admin/production/${id}/share`, route => route.fulfill({ json: { code, message } }));
     await page.setViewportSize({ width: native ? 400 : 1280, height: 800 });
@@ -65,11 +72,65 @@ for (const native of [true, false]) {
       await expect(settings.getByRole("button", { name: "Generar PDF y enviar" })).toHaveCount(0);
       await page.keyboard.press("Escape");
       await expect(settings).toBeHidden();
-      showOrders = true;
+    } else {
+      await page.goto("/admin");
+    }
+    showOrders = true;
+    activity = "new";
+    await page.route(`**/api/admin/designs/${id}`, route => {
+      expect(route.request().method()).toBe("PATCH");
+      expect(route.request().postDataJSON()).toEqual({ activityRevision });
+      activity = null;
+      return route.fulfill({ status: 204 });
+    });
+    const filter = page.getByLabel("Filtrar por novedades");
+    const searchField = page.getByRole("searchbox", { name: "Buscar diseño" });
+    const dates = page.getByRole("group", { name: "Fecha de creación" });
+    const dateWidths = async () => {
+      const from = await dates.getByLabel("Desde").boundingBox();
+      const to = await dates.getByLabel("Hasta").boundingBox();
+      expect(from?.y).toBe(to?.y);
+      return [from?.width ?? 0, to?.width ?? 0];
+    };
+    if (native) await page.setViewportSize({ width: 320, height: 800 });
+    await expect(searchField).toBeVisible();
+    expect(Math.min(...await dateWidths())).toBeGreaterThanOrEqual(128);
+    if (native) await page.setViewportSize({ width: 400, height: 800 });
+    const search = page.getByRole("button", { name: "Buscar", exact: true });
+    const pending = page.getByRole("button", { name: /VG-1200/ });
+    const close = page.getByRole("button", { name: "Cerrar detalle" });
+    await filter.selectOption("new");
+    await search.click();
+    await expect(pending).toContainText("Nuevo");
+    const acknowledged = () => page.waitForResponse(response =>
+      response.url().endsWith(`/api/admin/designs/${id}`) && response.status() === 204);
+    await Promise.all([acknowledged(), pending.click()]);
+    await close.click();
+    await expect(page.getByText("No encontramos diseños con estos filtros")).toBeVisible();
+    activity = "customer_edit";
+    await filter.selectOption("customer_edit");
+    await search.click();
+    await expect(pending).toContainText("Editado por el cliente");
+    await Promise.all([acknowledged(), pending.click()]);
+    await close.click();
+    await expect(page.getByText("No encontramos diseños con estos filtros")).toBeVisible();
+    if (!native) {
+      const updateList = page.getByRole("button", { name: "Actualizar lista" });
+      await updateList.click();
+      await expect(filter).toHaveValue("");
+      await expect(pending).toBeVisible();
+      await expect(pending).not.toContainText("Editado por el cliente");
     }
     await page.goto(`/admin?id=${code}`);
     const share = page.getByRole("button", { name: "Compartir por WhatsApp" });
     await expect(share).toBeEnabled();
+    if (!native) {
+      const searchBox = await searchField.boundingBox();
+      const activityBox = await filter.boundingBox();
+      expect(searchBox?.width ?? 0).toBeGreaterThan(500);
+      expect(activityBox?.y ?? 0).toBeGreaterThan(searchBox?.y ?? 0);
+      expect(Math.min(...await dateWidths())).toBeGreaterThanOrEqual(136);
+    }
     await share.click();
     if (native) {
       expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("shared")!))).toEqual({

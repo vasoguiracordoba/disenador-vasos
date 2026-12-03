@@ -178,6 +178,9 @@ it.each([
     design: expect.objectContaining({ headline: "PROMO EDITADA" }),
   }));
   if (!admin) {
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({
+      unread_activity: "customer_edit", activity_revision: expect.any(String),
+    }));
     expect(after).toHaveBeenCalledTimes(1);
     const [[sendNotice]] = vi.mocked(after).mock.calls;
     if (typeof sendNotice !== "function") throw new Error("No se programó el envío");
@@ -200,6 +203,8 @@ it.each([
     expect(sendGmailNotification).not.toHaveBeenCalled();
     return;
   }
+  expect(update.mock.calls[0][0]).not.toHaveProperty("unread_activity");
+  expect(update.mock.calls[0][0]).not.toHaveProperty("activity_revision");
   expect(after).not.toHaveBeenCalled();
   expect(sendGmailNotification).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();

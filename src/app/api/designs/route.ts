@@ -1,4 +1,4 @@
-import {createHash} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import {createClient} from "@supabase/supabase-js";
 import {z} from "zod";
 import {after,NextResponse} from "next/server";
@@ -326,7 +326,8 @@ export async function PATCH(request:Request) {
   }
   const updateQuery=db.from("design_orders").update({
     design:{...draft,cupQuantity},
-    ...(customerOrderNumber===undefined ? {customer_name:draft.customerName,phone:draft.customerPhone} : {status:"en_revision"}),
+    ...(customerOrderNumber===undefined ? {customer_name:draft.customerName,phone:draft.customerPhone} :
+      {status:"en_revision",unread_activity:"customer_edit",activity_revision:randomUUID()}),
     image_path:path,
   })
     .eq("id",id).eq("status",current.data.status).eq("image_path",previous).eq("updated_at",updatedAt).eq("deletion_pending",false);

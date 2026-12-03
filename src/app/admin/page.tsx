@@ -33,8 +33,14 @@ const FlatPreview = dynamic(() => import("@/components/designer/design-canvas").
 });
 const noPreviewImages: Record<string, string> = {};
 
-type Order = { id: string; order_number: number; tracking_code: string; created_at: string; updated_at: string; customer_name: string; phone: string; status: StoredOrderStatus };
+const orderActivities = {
+  new: { label: "Nuevo", icon: "Solicitado", filter: "Nuevos recientes" },
+  customer_edit: { label: "Editado por el cliente", icon: "Editar", filter: "Editados recientes" },
+} as const;
+type OrderActivity = keyof typeof orderActivities;
+type Order = { id: string; order_number: number; tracking_code: string; created_at: string; updated_at: string; customer_name: string; phone: string; status: StoredOrderStatus; unread_activity: OrderActivity | null };
 type Detail = Order & {
+  activity_revision: string | null;
   design: DesignDraft; image_path: string; image_reference: string; deletion_pending: boolean;
   cup_quantity: number; production_folder_id: string | null; production_file_id: string | null
 };
@@ -46,10 +52,10 @@ const detailTabs = [
   { id: "pedido", label: "Datos del pedido", icon: "Solicitado" },
 ] as const;
 type DetailTab = (typeof detailTabs)[number]["id"];
-const columns = "id,order_number,tracking_code,created_at,updated_at,customer_name,phone,status";
-const detailColumns = `${columns},design,image_path,image_reference,deletion_pending,cup_quantity,production_folder_id,production_file_id` as const;
+const columns = "id,order_number,tracking_code,created_at,updated_at,customer_name,phone,status,unread_activity";
+const detailColumns = `${columns},activity_revision,design,image_path,image_reference,deletion_pending,cup_quantity,production_folder_id,production_file_id` as const;
 const pageSize = 10;
-const initialFilters = { search: "", status: "", from: "", to: "" };
+const initialFilters = { search: "", status: "", activity: "", from: "", to: "" };
 type PageWindow = {
   filters: typeof initialFilters;
   revision: number;
@@ -248,6 +254,7 @@ export default function AdminPage() {
       if (status === "en_revision") select = select.in("status", [status, privateOrderDraft]);
       else if (status) select = select.eq("status", status);
     }
+    if (filters.activity) select = select.eq("unread_activity", filters.activity);
     if (filters.from) select = select.gte("created_at", filters.from + "T00:00:00-03:00");
     if (filters.to) {
       const nextDay = new Date(filters.to + "T00:00:00-03:00");
@@ -320,6 +327,20 @@ export default function AdminPage() {
       setPhoneFields(contactPhoneFields(data.phone, data.design.customerPhoneCountry));
       detailDirty.current = false;
       setPreviewImage(null);
+      if (!editing && data.unread_activity && data.activity_revision) {
+        void client.auth.getSession().then(async ({ data: { session } }) => {
+          if (!session) return;
+          const response = await fetch(`/api/admin/designs/${data.id}`, {
+            method: "PATCH",
+            headers: { Authorization: "Bearer " + session.access_token, "Content-Type": "application/json" },
+            body: JSON.stringify({ activityRevision: data.activity_revision }),
+          });
+          if (!response.ok) throw new Error("No se pudo marcar la novedad como leída.");
+          setListRequest(n => n + 1);
+        }).catch(() => {
+          if (active) setActionAlert({ kind: "error", message: "No pudimos marcar la novedad como leída. Volvé a abrir el detalle para reintentar." });
+        });
+      }
       if (editing || data.deletion_pending || !data.image_path.endsWith(orderTemplateSuffix)) return;
       try {
         const { data: session } = await client.auth.getSession();
@@ -733,21 +754,31 @@ export default function AdminPage() {
               const from = String(data.get("from"));
               const to = String(data.get("to"));
               if (from && to && from > to) { setFilterError("La fecha «Hasta» debe ser igual o posterior a «Desde»."); return; }
-              applyFilters({ search: String(data.get("search")).trim(), status: String(data.get("status")), from, to });
+              applyFilters({ search: String(data.get("search")).trim(), status: String(data.get("status")),
+                activity: String(data.get("activity")), from, to });
             }} onReset={() => applyFilters({ ...initialFilters })}>
               <label className="orders-search">
                 Buscar diseño
-                <span className="orders-search-input"><PieceIcon name="Buscar" /><input name="search" type="search" placeholder="Código, ID, nombre, teléfono o estado" maxLength={100} /></span>
+                <span className="orders-search-input"><PieceIcon name="Buscar" /><input name="search" type="search" placeholder="Código, nombre o teléfono" maxLength={100} /></span>
               </label>
-              <label className="orders-filter-status">
+              <label>
                 Estado
                 <select className="orders-status-picker" name="status" aria-label="Filtrar por estado">
                   <option value="">Todos</option>
                   {orderStatuses.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
                 </select>
               </label>
-              <label>Desde<input name="from" type="date" /></label>
-              <label>Hasta<input name="to" type="date" aria-invalid={Boolean(filterError)} aria-describedby={filterError ? "orders-date-error" : undefined} /></label>
+              <label>
+                Novedades
+                <select className="orders-status-picker" name="activity" aria-label="Filtrar por novedades">
+                  <option value="">Todos</option>
+                  {Object.entries(orderActivities).map(([value, activity]) => <option key={value} value={value}>{activity.filter}</option>)}
+                </select>
+              </label>
+              <div className="orders-filter-dates" role="group" aria-label="Fecha de creación">
+                <label>Desde<input name="from" type="date" /></label>
+                <label>Hasta<input name="to" type="date" aria-invalid={Boolean(filterError)} aria-describedby={filterError ? "orders-date-error" : undefined} /></label>
+              </div>
               {filterError && <p className="orders-feedback" id="orders-date-error" role="alert"><PieceIcon name="Advertencia" />{filterError}</p>}
               <div className="orders-filter-actions">
                 <button className="orders-button orders-bulk-delete" type="button" aria-haspopup="dialog"
@@ -807,7 +838,15 @@ export default function AdminPage() {
                       keyboardSelection.current = e.detail === 0;
                       selectOrder(orderReference(order.order_number));
                     }}>
-                      <span className="orders-contact"><strong>{order.customer_name}</strong><span className="orders-code">{orderReference(order.order_number)}</span></span>
+                      <span className="orders-contact">
+                        <strong>{order.customer_name}</strong>
+                        <span className="orders-contact-meta">
+                          <span className="orders-code">{orderReference(order.order_number)}</span>
+                          {order.unread_activity && <span className="orders-activity" data-activity={order.unread_activity}>
+                            <PieceIcon name={orderActivities[order.unread_activity].icon} />{orderActivities[order.unread_activity].label}
+                          </span>}
+                        </span>
+                      </span>
                       <time dateTime={order.updated_at}>{dateFormatter.format(new Date(order.updated_at))}</time>
                       <OrderStatusBadge status={order.status} />
                       <span className="orders-row-chevron"><PieceIcon name="Siguiente" /></span>
@@ -818,7 +857,7 @@ export default function AdminPage() {
               {!listLoading && !listError && !orders.length && <div className="orders-list-empty">
                 <PieceIcon name="Buscar" />
                 <strong>{hasFilters ? "No encontramos diseños con estos filtros" : "Todavía no hay diseños recibidos"}</strong>
-                {hasFilters && <p>Probá con otra búsqueda, estado o rango de fechas.</p>}
+                {hasFilters && <p>Probá con otra búsqueda o cambiá los filtros.</p>}
               </div>}
             </div>
           </section>
