@@ -1,4 +1,4 @@
-import {createDefaultDraft, designPalette, textLabels, type DesignDraft, type PieceStyle} from "./design";
+import {textLabels, type DesignDraft, type PieceStyle} from "./design";
 
 export const templateEdition = 4;
 
@@ -42,28 +42,12 @@ export function applyTemplate(draft: DesignDraft, modelId: number): DesignDraft 
     !/^(base|accent)-/.test(id) && id !== "template-ornament"));
   const headlineX = template.align === "left" ? 17 : template.align === "right" ? 57 : 37;
   pieces.headline = {font: template.font};
-  pieces.studentName = {font: template.font, scale: 1.2, x: 60, y: template.nameY};
+  pieces.studentName = {font: template.font, scale: 1.2, x: 60, y: template.nameY, hidden: draft.pieces.studentName?.hidden};
   pieces.slogan = {font:"Barlow Condensed", scale:1.03, x:396, y:template.backY};
   pieces.specialty = {font:template.font, scale:.722, x:453, y:template.backY + 68};
   pieces["slogan:template-caption"] = {
     text:template.caption, font:template.font, scale:.72, x:439, y:template.backY - 45,
   };
-  const initialTemplate = draft.initialTemplate ?? {
-    modelId: draft.templateApplied ? draft.modelId : modelId,
-    colors: designPalette(draft), paletteLinks: draft.paletteLinks,
-  };
-  return {...draft, modelId, initialTemplate, edition:templateEdition, templateApplied:true, headlineX, headlineY:template.titleY,
+  return {...draft, modelId, edition:templateEdition, templateApplied:true, headlineX, headlineY:template.titleY,
     fontSize:template.size, pieces, details:draft.details.filter(detail => detail.id !== "template-ornament")};
-}
-
-export function restoreInitialDesign(draft: DesignDraft): DesignDraft {
-  const fresh = createDefaultDraft();
-  const promoYear = draft.promoYear || fresh.promoYear;
-  const base = {...fresh, promoYear, headline: `PROMO ${promoYear}`, names: draft.names,
-    customerName: draft.customerName, customerPhone: draft.customerPhone};
-  const initial = draft.initialTemplate;
-  if (!initial) return draft.templateApplied ? applyTemplate(base, draft.modelId) : base;
-  const [cupColor, secondaryColor, printColor, extraColor, ...additionalColors] = initial.colors;
-  return applyTemplate({...base, initialTemplate: initial, cupColor, secondaryColor, printColor,
-    extraColor, additionalColors, paletteLinks: initial.paletteLinks}, initial.modelId);
 }

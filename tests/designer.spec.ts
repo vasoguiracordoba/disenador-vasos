@@ -1,8 +1,165 @@
-import { editHeadline } from "./canvas-actions";
+import { addFreeText, editHeadline, skipEditorTour } from "./canvas-actions";
 import { expect, test, type Page } from "@playwright/test";
-import { DRAFT_STORAGE_KEY } from "../src/lib/design";
+import { createDefaultDraft, DRAFT_STORAGE_KEY, orderedPieces } from "../src/lib/design";
 
 const selectedInk = (page:Page) => page.locator(".ink-current-tone > i");
+
+test.beforeEach(async ({ page }, testInfo) => {
+  if (!testInfo.tags.includes("@editor-tour")) await skipEditorTour(page);
+});
+
+for (const mode of ["manual", "reference"] as const) {
+  test(`agrega textos y detalles en la capa superior del diseño ${mode}`, async ({ page }) => {
+    const draft = createDefaultDraft();
+    const existing = mode === "reference" ? "import:estampa" : "headline";
+    if (mode === "reference") draft.startMode = "reference";
+    draft.pieces[existing] = { order: 25, ...(mode === "reference" && { vectorPath: "M0 0 H720 V560 H0 Z" }) };
+    await page.addInitScript(({ key, draft }) => {
+      if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify(draft));
+    }, { key: DRAFT_STORAGE_KEY, draft });
+    await page.goto("/disenar");
+
+    const currentDraft = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)!), DRAFT_STORAGE_KEY);
+    const inspector = page.getByRole("complementary", { name: "Editar pieza" });
+    const showLayer = () => inspector.getByRole("button", { name: "Capa", exact: true }).click();
+    const moveUp = inspector.getByRole("button", { name: "Mover capa hacia arriba" });
+    const closeMenu = () => inspector.getByRole("button", { name: "Cerrar menú" }).click();
+
+    await addFreeText(page);
+    await showLayer();
+    await expect(moveUp).toBeDisabled();
+    const withText = await currentDraft();
+    const textId = orderedPieces(withText, false).at(-1)!;
+    expect(withText.pieces[textId].text).toBe("Nuevo texto");
+    await closeMenu();
+
+    await page.getByRole("button", { name: "Agregar detalles" }).click();
+    const catalog = page.getByRole("dialog", { name: "Catálogo de detalles" });
+    await catalog.getByRole("button", { name: "Franja recta", exact: true }).click();
+    await inspector.getByRole("button", { name: "Editar", exact: true }).click();
+    await showLayer();
+    await expect(moveUp).toBeDisabled();
+    const withDetail = await currentDraft();
+    expect(orderedPieces(withDetail, false).slice(-3)).toEqual([existing, textId, withDetail.details.at(-1).id]);
+  });
+}
+
+test("activa las miniaturas de modelos cuando llegan a la vista", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto("/disenar");
+  const thumbnails = page.locator(".template-gallery .konvajs-content");
+  await expect(page.locator(".konva-wrap canvas").first()).toBeVisible();
+  await expect(thumbnails).toHaveCount(0);
+  await page.getByRole("button", { name: "Diseños prearmados" }).click();
+  const first = page.getByRole("button", { name: /Elegir modelo 1:/ });
+  await expect(first).toBeVisible();
+  await expect(first.locator(".konvajs-content")).toHaveCount(1);
+  await first.click();
+  await expect(page.locator(".konva-wrap canvas").first()).toBeVisible();
+  await expect(thumbnails).toHaveCount(0);
+});
+
+test("actualiza el frente y dorso cuando WebGL no está disponible", async ({ page }) => {
+  await page.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...args: Parameters<typeof getContext>) {
+      if (args[0].startsWith("webgl")) return null;
+      return getContext.apply(this, args);
+    } as typeof getContext;
+  });
+  await page.goto("/disenar");
+  const face = page.locator(".dual-preview .front canvas");
+  await expect(face).toBeVisible();
+  await expect.poll(() => face.evaluate(canvas => {
+    const ctx = (canvas as HTMLCanvasElement).getContext("2d")!;
+    return ctx.getImageData(60, 60, 1, 1).data[3];
+  })).toBe(255);
+  const artwork = () => face.evaluate(canvas => {
+    const node = canvas as HTMLCanvasElement;
+    const pixels = node.getContext("2d")!.getImageData(0, 0, node.width, node.height).data;
+    return pixels.reduce((hash, byte) => Math.imul(hash ^ byte, 16777619), 0);
+  });
+  const before = await artwork();
+  await editHeadline(page);
+  await page.getByLabel("Contenido de la pieza").fill("Edición sin WebGL");
+  await expect.poll(artwork).not.toBe(before);
+});
+
+test("reduce la copia de una imagen grande en el lienzo y conserva el original", async ({ page }) => {
+  await page.goto("/disenar");
+  const source = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 2000;
+    canvas.height = 1600;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "#911938";
+    ctx.fillRect(20, 20, 1960, 1560);
+    return canvas.toDataURL().split(",")[1];
+  });
+  await page.locator("input[type=file]").setInputFiles({ name: "estampa.png", mimeType: "image/png", buffer: Buffer.from(source, "base64") });
+  const inspector = page.getByRole("complementary", { name: "Editar pieza" });
+  await expect(inspector).toHaveAttribute("title", "Imagen o logo");
+  await expect.poll(() => page.evaluate(() => {
+    const konva = (window as Window & { Konva?: typeof import("konva").default }).Konva;
+    const stage = konva?.stages.find(item => item.container().closest(".konva-wrap"));
+    const piece = stage?.findOne<import("konva/lib/Group").Group>("#logo");
+    const bitmap = piece?.findOne<import("konva/lib/shapes/Image").Image>("Image")?.image();
+    return bitmap instanceof ImageBitmap ? bitmap.width : null;
+  })).toBe(1440);
+  await inspector.getByRole("button", { name: "Editar", exact: true }).click();
+  await inspector.getByRole("button", { name: "Mejorar imagen" }).click();
+  await expect(page.getByRole("dialog", { name: "Mejorar imagen" }).getByText("2000 × 1600 px", { exact: true })).toBeVisible();
+});
+
+for (const width of [390, 1440]) {
+  test(`abre el tour al entrar y al recargar el editor en ${width}px`, { tag: "@editor-tour" }, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto("/");
+    await expect(page.locator(".driver-popover")).toHaveCount(0);
+    await page.goto("/disenar");
+    await page.getByRole("button", { name: "Omitir por ahora", exact: true }).click();
+    const popover = page.locator(".vaso-editor-tour");
+    await expect(popover.getByText("Diseñá tu vaso")).toBeVisible();
+    await popover.getByRole("button", { name: "Omitir tour" }).click();
+    await expect(popover).toHaveCount(0);
+    await page.reload();
+    await expect(popover.getByText("Diseñá tu vaso")).toBeVisible();
+    await popover.getByRole("button", { name: "Omitir tour" }).click();
+    await expect(page.getByRole("button", { name: "Ver tour" })).toBeEnabled();
+    await expect(popover).toHaveCount(0);
+    await page.getByRole("button", { name: "Ver tour" }).click();
+    const track = popover.locator(".editor-tour-track");
+    await expect(track.locator("span")).toHaveCount(7);
+    await expect(track.locator('[data-step="current"]')).toHaveCount(1);
+    for (const name of ["Diseños prearmados", "Lienzo editable", "Deshacer y rehacer", "Herramientas del diseño", "Vista 3D en vivo", "Preparar diseño"]) {
+      await popover.getByRole("button", { name: "Siguiente" }).click();
+      await expect(popover.getByText(name, { exact: true })).toBeInViewport();
+    }
+    await expect(track.locator('[data-step="complete"]')).toHaveCount(6);
+    await expect(popover.locator(".driver-popover-footer").getByRole("button", { name: "Omitir tour" })).toBeInViewport();
+    await popover.getByRole("button", { name: "Finalizar" }).click();
+    await expect(popover).toHaveCount(0);
+    await page.getByRole("button", { name: "Agregar detalles" }).click();
+    await expect(page.getByRole("dialog", { name: "Catálogo de detalles" })).toBeVisible();
+    await page.goto("/");
+    await expect(popover).toHaveCount(0);
+    await page.goto("/disenar");
+    await expect(popover.getByText("Diseñá tu vaso")).toBeVisible();
+  });
+}
+
+test("tour del editor omite los modelos al abrir un diseño desde foto", { tag: "@editor-tour" }, async ({ page }) => {
+  await page.addInitScript(({ key, draft }) => localStorage.setItem(key, JSON.stringify(draft)), {
+    key: DRAFT_STORAGE_KEY, draft: { ...createDefaultDraft(), startMode: "reference" },
+  });
+  await page.goto("/disenar");
+  const popover = page.locator(".vaso-editor-tour");
+  await expect(popover.getByText("Paso 1 de 6")).toBeVisible();
+  await popover.getByRole("button", { name: "Siguiente" }).click();
+  await expect(popover.getByText("Lienzo editable", { exact: true })).toBeVisible();
+  await popover.getByRole("button", { name: "Omitir tour" }).click();
+  await expect(popover).toHaveCount(0);
+});
 
 async function readInk(page:Page) {
   const rgb=await selectedInk(page).evaluate(el=>getComputedStyle(el).backgroundColor);
@@ -67,9 +224,9 @@ test("edita un texto desde el lienzo y modifica su copia por separado", async ({
     expect(Math.abs(end!.x-start!.x)+Math.abs(end!.y-start!.y)).toBeLessThan(2);
     const geometry = await page.evaluate(key=>JSON.parse(localStorage.getItem(key)!).pieces.headline,DRAFT_STORAGE_KEY);
     const angle = geometry.rotation * Math.PI / 180 || 0;
-    // Default headline wraps into two lines of 72 units.
-    expect(geometry.x + geometry.scale*(140*Math.cos(angle)-72*Math.sin(angle))).toBeCloseTo(180,0);
-    expect(geometry.y + geometry.scale*(140*Math.sin(angle)+72*Math.cos(angle))).toBeCloseTo(237,0);
+    // The default headline occupies one line of 72 units.
+    expect(geometry.x + geometry.scale*(140*Math.cos(angle)-36*Math.sin(angle))).toBeCloseTo(180,0);
+    expect(geometry.y + geometry.scale*(140*Math.sin(angle)+36*Math.cos(angle))).toBeCloseTo(201,0);
     await inspector.getByRole("button",{name:"Volver"}).click();
   }
   const content = page.getByLabel("Contenido de la pieza");
@@ -194,22 +351,51 @@ test("mantiene las herramientas fijas y permite editar y preparar en celular y t
     await dock.getByRole("button",{name:"Preparar diseño"}).click();
     const form=page.getByRole("dialog",{name:"Preparar diseño"});
     await form.getByLabel("Tu nombre").fill("Ana");
-    await form.getByLabel("WhatsApp").fill("3515551212");
-    await form.getByLabel("Lista de nombres").fill("Ana");
-    await expect(form.getByRole("button",{name:"Confirmar lista"})).toBeEnabled();
+    const country = form.getByRole("button", { name: "País del WhatsApp: Argentina (+54)" });
+    await expect(country).toHaveText("+54");
+    const flag = country.locator('img[src="/flags/ar"]');
+    await expect.poll(() => flag.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+    await country.click();
+    const countrySearch = form.getByRole("searchbox", { name: "Buscar país" });
+    await countrySearch.fill("xyz");
+    await expect(form.getByRole("status")).toHaveText("No encontramos ese país.");
+    await countrySearch.press("Escape");
+    await expect(country).toBeFocused();
+    await expect(countrySearch).toBeHidden();
+    await form.getByLabel("Número con código de área").fill("9 351 555 1212");
+    await expect(form.getByLabel("Nombre para el vaso")).toBeHidden();
+    await form.getByRole("checkbox", {name:"Acepto la política de privacidad"}).check();
+    await expect(form.getByRole("button",{name:"Confirmar diseño"})).toBeEnabled();
     await form.getByRole("button",{name:"Volver al diseño"}).click();
     expect(await page.evaluate(()=>document.documentElement.scrollHeight)).toBe(size.height);
   }
 });
 
-test("creates and preserves a local design draft", async ({ page }) => {
+test("conserva el borrador antes del envío y lo limpia al confirmar", async ({ page }) => {
   test.setTimeout(60_000);
+  const submission = Promise.withResolvers<void>();
+  await page.addInitScript(({key,draft})=>{
+    if(!sessionStorage.getItem("seeded-order-test")) {
+      localStorage.setItem(key,JSON.stringify(draft));
+      sessionStorage.setItem("seeded-order-test","1");
+    }
+  },{key:DRAFT_STORAGE_KEY,draft:createDefaultDraft()});
+  await page.route("**/api/designs", async route => {
+    const { draft, image, imageKind } = route.request().postDataJSON();
+    expect(draft).toMatchObject({ names: "Ana María\nLuca", cupQuantity: 3, customerName: "Ana Pérez", customerPhone: "+56961234567", customerPhoneCountry: "CL" });
+    const png=Buffer.from(image.split(",")[1], "base64");
+    expect(imageKind).toBe("template");
+    expect(png.subarray(0,8).toString("hex")).toBe("89504e470d0a1a0a");
+    expect(png.readUInt32BE(16)/png.readUInt32BE(20)).toBeCloseTo(672/560,2);
+    await submission.promise;
+    return route.fulfill({ json: { code: "VG-1025", viewCode: "VG-1025" } });
+  });
   await page.goto("/");
   await expect(page.getByRole("heading", { name: /tu curso/i })).toBeVisible();
   const start = page.locator(".hero").getByRole("button", { name: "Diseñar mi vaso" });
   await start.click();
   const choices = page.getByRole("dialog", { name: "¿Cómo querés diseñar tu vaso?" });
-  await expect(choices.getByText("Próximamente")).toBeVisible();
+  await expect(choices.getByRole("button", { name: "Empezar con una foto de referencia" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(start).toBeFocused();
   const nav = page.getByRole("navigation", { name: "Navegación principal" });
@@ -218,7 +404,8 @@ test("creates and preserves a local design draft", async ({ page }) => {
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
   expect((await page.locator(".site-header").boundingBox())?.y).toBe(0);
   await nav.getByRole("button", { name: "Diseñar mi vaso" }).click();
-  await choices.getByRole("link", { name: "Diseñar a mano" }).click();
+  await choices.getByRole("button", { name: "Diseñar a mano" }).click();
+  await page.getByRole("dialog", { name: "Tenés un borrador local" }).getByRole("button", { name: "Continuar con el borrador" }).click();
   await expect(page.locator("main[data-ready='true']")).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole("button", { name: "Extraer diseño" })).toHaveCount(0);
   await editHeadline(page);
@@ -244,23 +431,689 @@ test("creates and preserves a local design draft", async ({ page }) => {
   await page.getByRole("button", { name: "Franja en V" }).click();
 
   await expect(page.locator(".selection-bar")).toHaveAttribute("title","Franja en V");
-  await page.locator("summary").filter({ hasText: "Datos para enviar" }).click();
-  await page.getByLabel("Tu nombre").fill("Ana Pérez");
-  await page.getByLabel("WhatsApp").fill("351 555 1212");
-  await expect(page.getByLabel("Lista de nombres")).toBeHidden();
+  await expect(page.getByText("Datos para enviar el diseño", { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel("Tu nombre")).toBeHidden();
+  await expect(page.getByText("Nombres para los vasos")).toBeHidden();
   await page.getByRole("button", { name: /preparar diseño/i }).click();
-  await expect(page.getByRole("button",{name:"Confirmar lista"})).toBeDisabled();
-  await page.getByLabel("Lista de nombres").fill("Ana\nLuca");
-  await page.getByRole("button",{name:"Confirmar lista"}).click();
-  await expect(page.getByRole("status")).toContainText("listo");
+  const form = page.getByRole("dialog", { name: "Preparar diseño" });
+  await form.getByLabel("Tu nombre").fill("Ana Pérez");
+  await form.getByText("Nombres para los vasos").click();
+  const entry = form.getByLabel("Nombre para el vaso");
+  await entry.evaluate(element => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "ana MARÍA\nSOFÍA, luca");
+    element.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
+  });
+  await expect(form.getByRole("list", { name: "Nombres cargados" }).getByRole("listitem")).toHaveCount(3);
+  await form.getByRole("button", { name: "Quitar a Sofía" }).click();
+  await form.getByRole("button", { name: "Quitar a Luca" }).click();
+  await entry.fill("LUCA");
+  await entry.press("Enter");
+  await expect(form.getByRole("list", { name: "Nombres cargados" }).getByRole("listitem")).toHaveCount(2);
+  const confirm = form.getByRole("button", { name: "Confirmar diseño" });
+  await expect(confirm).toBeDisabled();
+  await form.getByRole("button", { name: "País del WhatsApp: Argentina (+54)" }).click();
+  const countrySearch = form.getByRole("searchbox", { name: "Buscar país" });
+  await expect(countrySearch).toBeFocused();
+  await countrySearch.fill("mexico");
+  await expect(form.getByRole("button", { name: "México +52" })).toBeVisible();
+  await countrySearch.fill("Chile");
+  await form.getByRole("button", { name: "Chile +56" }).click();
+  await form.getByLabel("Número con código de área").fill("9 6123 4567");
+  await form.getByLabel("Cantidad de vasos").fill("3");
+  await form.getByRole("button", { name: "Volver al diseño" }).click();
+  await page.getByRole("button", { name: /preparar diseño/i }).click();
+  await expect(form.getByRole("button", { name: "País del WhatsApp: Chile (+56)" }).locator('img[src="/flags/cl"]')).toBeVisible();
+  await expect(form.getByLabel("Número con código de área")).toHaveValue("9 6123 4567");
+  const saved = await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), DRAFT_STORAGE_KEY);
+  expect(saved.headline).toBe("PROMO 2027");
+  expect(saved.details).toMatchObject([{label:"Franja en V"}]);
+  await form.getByRole("checkbox", {name:"Acepto la política de privacidad"}).check();
+  await confirm.click();
+  const sending = page.getByRole("dialog", { name: "Enviando tu diseño…" });
+  await expect(sending.getByRole("status")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sending).toBeVisible();
+  submission.resolve();
+  const receipt = page.getByRole("dialog", { name: "Solicitud de diseño enviada" });
+  await expect(receipt.getByText("VG-1025", { exact: true })).toBeVisible();
+  expect(await page.evaluate(key => localStorage.getItem(key), DRAFT_STORAGE_KEY)).toBeNull();
 
   await page.reload();
-  await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key)!).headline, DRAFT_STORAGE_KEY)).toBe("PROMO 2027");
-  const saved = await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), DRAFT_STORAGE_KEY);
-  expect(saved.details).toMatchObject([{label:"Franja en V"}]);
+  await page.waitForFunction(() => document.querySelector("main[data-ready=true]"));
+  expect(await page.evaluate(key => localStorage.getItem(key), DRAFT_STORAGE_KEY)).toBeNull();
+  await page.goto("/");
+  await page.locator(".hero").getByRole("button", {name:"Diseñar mi vaso"}).click();
+  await page.getByRole("button", {name:"Diseñar a mano"}).click();
+  await expect(page).toHaveURL("/disenar");
 });
 
-test("redimensiona desde la esquina y deshace el gesto completo", async ({page})=>{
+test("avisa sobre la privacidad durante la carga y retira una referencia rechazada", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  const reviewed = Promise.withResolvers<void>();
+  await page.route("**/api/reference-design", async route => {
+    await reviewed.promise;
+    await route.fulfill({ status: 422, json: {
+      code: "inappropriate_reference",
+      message: "La foto es inapropiada e infringe las normas del diseñador. Elegí otra referencia.",
+    } });
+  });
+  await page.goto("/");
+  await page.locator(".hero").getByRole("button", { name: "Diseñar mi vaso" }).click();
+  await page.getByRole("button", { name: "Empezar con una foto de referencia" }).click();
+  const dialog = page.getByRole("dialog", { name: "Diseñá desde una foto" });
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    dialog.getByRole("button", { name: "Elegir imagen", exact: true }).click(),
+  ]);
+  const png = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
+  await chooser.setFiles({ name: "referencia.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+  await dialog.getByRole("button", { name: "Reconstruir estampa" }).click();
+  try {
+    const notice = dialog.getByRole("status").locator(".reference-privacy-notice");
+    await expect(notice).toContainText("El diseñador no guarda tu foto");
+    await expect(notice).toContainText("Utilizamos solo el recorte");
+    await expect(notice.locator("svg")).toBeVisible();
+  } finally {
+    reviewed.resolve();
+  }
+  await expect(dialog.getByRole("alert")).toContainText("infringe las normas del diseñador");
+  await expect(dialog.getByRole("img", { name: "Foto de referencia para recortar" })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Abrir en el editor" })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Elegir imagen" })).toBeEnabled();
+});
+
+for (const inaccurate of [false, true]) test(`edita las piezas de una estampa espacial con el plan ${inaccurate ? "desplazado" : "preciso"}`, async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto("/");
+  const fixture = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 600;
+    canvas.height = 500;
+    const ctx = canvas.getContext("2d")!;
+    const rect = (color: string, x: number, y: number, width: number, height: number) => {
+      ctx.fillStyle = color;
+      ctx.fillRect(x*.6, y*.5, width*.6, height*.5);
+    };
+    const object = (label: string, x: number, y: number, width: number, height: number, outline: number[][] = []) => ({
+      label, box: { x, y, width, height }, outline: outline.map(([x, y]) => ({ x, y })),
+    });
+    rect("#6535a9", 0, 0, 1000, 1000);
+    rect("#acb2bd", 260, 640, 360, 280);
+    rect("#313942", 290, 700, 65, 60);
+    rect("#ffffff", 220, 460, 80, 300);
+    rect("#ffffff", 220, 610, 210, 65);
+    rect("#283041", 235, 485, 50, 80);
+    rect("#d7a93c", 580, 140, 260, 220);
+    rect("#fff0b0", 580, 200, 260, 95);
+    ctx.font = "bold 28px Arial";
+    ctx.fillStyle = "#171717";
+    ctx.fillText("PILI", 390, 135);
+    const metrics = ctx.measureText("PILI");
+    const left = Math.floor((390-metrics.actualBoundingBoxLeft)/.6);
+    const right = Math.ceil((390+metrics.actualBoundingBoxRight)/.6);
+    const top = Math.floor((135-metrics.actualBoundingBoxAscent)/.5);
+    const bottom = Math.ceil((135+metrics.actualBoundingBoxDescent)/.5);
+    rect("#ffffff", 105, 150, 18, 20);
+    rect("#ffffff", 485, 230, 18, 20);
+    return {
+      artwork: canvas.toDataURL("image/png"),
+      plan: {
+        background: "simple", baseColor: "#6535a9",
+        objects: [
+          object("Luna", 260, 640, 360, 280, [[260,760],[300,760],[300,675],[430,675],[430,640],[620,640],[620,920],[260,920]]),
+          object("Astronauta", 220, 460, 210, 300, [[220,460],[300,460],[300,610],[430,610],[430,675],[300,675],[300,760],[220,760]]),
+          object("Planeta", 580, 140, 260, 220),
+          object("Estrella izquierda", 105, 150, 18, 20),
+          object("Estrella derecha", 485, 230, 18, 20),
+        ],
+        texts: [
+          { text: "PILI", orientation: "horizontal", font: "bold", color: "#171717",
+            box: { x: left, y: top, width: right-left, height: bottom-top } },
+          { text: "2026", orientation: "vertical", font: "bold", color: "#313942",
+            box: { x: 290, y: 700, width: 65, height: 60 } },
+        ],
+      },
+    };
+  });
+  if (inaccurate) {
+    fixture.plan.background = "detailed";
+    fixture.plan.objects = fixture.plan.objects.filter(object => object.label !== "Planeta");
+    const star = fixture.plan.objects.find(object => object.label === "Estrella izquierda")!;
+    star.box.x += 40;
+    const { x, y, width, height } = star.box;
+    star.outline = [{x,y}, {x:x+width,y}, {x:x+width,y:y+height}, {x,y:y+height}];
+    for (const subject of fixture.plan.objects.slice(0,2)) {
+      const centerX = subject.box.x+subject.box.width/2;
+      const centerY = subject.box.y+subject.box.height/2;
+      subject.outline = subject.outline.map(point => ({
+        x: Math.round(centerX+(point.x-centerX)*.85), y: Math.round(centerY+(point.y-centerY)*.82),
+      }));
+    }
+    const name = fixture.plan.texts[0].box;
+    name.y += Math.round(name.height*.65);
+  }
+  await page.route("**/api/reference-design", route => {
+    expect(route.request().postDataJSON().mode).toBe("reconstruct");
+    return route.fulfill({ json: fixture });
+  });
+  await page.locator(".hero").getByRole("button", { name: "Diseñar mi vaso" }).click();
+  await page.getByRole("button", { name: "Empezar con una foto de referencia" }).click();
+  const dialog = page.getByRole("dialog", { name: "Diseñá desde una foto" });
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    dialog.getByRole("button", { name: "Elegir imagen", exact: true }).click(),
+  ]);
+  await chooser.setFiles({ name: "espacio.png", mimeType: "image/png", buffer: Buffer.from(fixture.artwork.split(",")[1], "base64") });
+  await dialog.getByRole("button", { name: "Reconstruir estampa" }).click();
+  await expect(dialog.getByText("Las piezas separadas se pueden editar de forma individual.")).toBeVisible();
+  await expect(dialog.getByText(/Algunos textos quedaron dentro de la ilustración/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Abrir en el editor" }).click();
+  await expect(page).toHaveURL(/\/disenar$/);
+
+  const readPieces = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)!).pieces as
+    Record<string, { label?: string; x?: number; text?: string; asset?: string }>, DRAFT_STORAGE_KEY);
+  const pieces = await readPieces();
+  const id = (label: string) => Object.keys(pieces).find(key => pieces[key].label === label)!;
+  expect(Object.values(pieces).map(piece => piece.label)).toEqual(
+    inaccurate ? ["Ilustración de fondo", "Luna", "Astronauta", "Estrella derecha",
+      "Elemento de la estampa", "Elemento de la estampa", "PILI"] :
+      ["Luna", "Astronauta", "Planeta", "Estrella izquierda", "Estrella derecha", "PILI"]);
+  if (inaccurate) {
+    const recovered = Object.values(pieces).filter(piece => piece.label === "Elemento de la estampa");
+    expect(Math.abs(recovered[0].x!- (24+580*.672))).toBeLessThan(1);
+    expect(Math.abs(recovered[1].x!- (24+105*.672))).toBeLessThan(1);
+  }
+  expect(pieces[id("PILI")].text).toBe("PILI");
+  expect(pieces[id("Luna")].asset).toBeTruthy();
+  expect(pieces[id("Astronauta")].asset).toBeTruthy();
+  expect(pieces[id("Luna")].asset).not.toBe(pieces[id("Astronauta")].asset);
+  const preview = page.getByRole("region", { name: "Vista 3D del vaso" });
+  const cup = preview.locator(".cup-viewport canvas").first();
+  await expect(cup).toBeVisible();
+
+  const stage = page.locator(".konvajs-content").first();
+  const box = (await stage.boundingBox())!;
+  const point = (x: number, y: number) => ({ x: box.x+(24+x*.672)*box.width/720, y: box.y+y*box.height/1000 });
+  // This point is within the astronaut's rectangular bounds but on visible lunar pixels.
+  const start = point(365, 720);
+  await expect.poll(() => page.evaluate(({ x, y }) => {
+    const konva = (window as Window & { Konva?: typeof import("konva").default }).Konva;
+    const stage = konva?.stages.find(item => item.container().closest(".konva-wrap"));
+    return stage?.getIntersection({ x, y })?.getParent()?.id();
+  }, { x: start.x-box.x, y: start.y-box.y })).toBe(id("Luna"));
+  const cupBefore = await cup.screenshot({ style: ".cup-expand { visibility: hidden }" });
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x+36, start.y+13, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await readPieces())[id("Luna")].x).toBeGreaterThan(pieces[id("Luna")].x!);
+  await expect.poll(async () => (await cup.screenshot({ style: ".cup-expand { visibility: hidden }" })).equals(cupBefore))
+    .toBe(false);
+  const moved = await readPieces();
+  for (const key of Object.keys(pieces)) {
+    if (key !== id("Luna")) expect(moved[key]).toEqual(pieces[key]);
+  }
+  await page.reload();
+  await expect(page.locator("main[data-ready=true]")).toBeVisible();
+  expect(await readPieces()).toEqual(moved);
+  expect(errors).toEqual([]);
+});
+
+test("separa textos, escudo y franja de una bandera con fondo complejo", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto("/");
+  const fixture = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 720;
+    canvas.height = 600;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "#111111";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#4832b8";
+    ctx.fillRect(0, 280, canvas.width, 320);
+    const texture = ctx.createLinearGradient(0, 280, 720, 600);
+    texture.addColorStop(0, "#3970b0");
+    texture.addColorStop(1, "#513391");
+    ctx.fillStyle = texture;
+    ctx.fillRect(0, 280, 720, 320);
+    const boxFor = (x: number, y: number, right: number, bottom: number) => ({
+      x: Math.floor(x/720*1000), y: Math.floor(y/600*1000),
+      width: Math.ceil(right/720*1000)-Math.floor(x/720*1000),
+      height: Math.ceil(bottom/600*1000)-Math.floor(y/600*1000),
+    });
+    const makeObject = (label: string, points: number[][]) => {
+      ctx.beginPath();
+      for (const [x,y] of points) ctx.lineTo(x,y);
+      ctx.closePath();
+      ctx.fill();
+      const xs = points.map(([x]) => x), ys = points.map(([,y]) => y);
+      return { label, box: boxFor(Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)),
+        outline: points.map(([x,y]) => ({x:Math.round(x/720*1000),y:Math.round(y/600*1000)})) };
+    };
+    ctx.fillStyle = "#f0d05c";
+    const objects = [
+      makeObject("Franja dorada", [[0,530],[650,530],[650,550],[0,550]]),
+      makeObject("Escudo", [[450,367],[530,367],[530,409],[490,439],[450,409]]),
+    ];
+    ctx.fillStyle = "#ffffff";
+    const texts = [
+      ...["LUCI", "MAROLIO", "SOFI", "ZOE", "BENJA", "AARON", "RAFA", "EDU",
+        "TIZZI", "PAME", "THOMAS", "YAZ", "MATE", "SANTINO", "TANI", "XIOMI"].map((text, index) =>
+        ({ text, x: 40 + index%4*175, y: 95 + Math.floor(index/4)*130, size: 23, arch: 0 })),
+      { text: "EGRESADOS", x: 210, y: 204, size: 40, arch: 17 },
+      { text: "2025", x: 250, y: 313, size: 68, arch: 0 },
+    ].map(({ text, x, y, size, arch }) => {
+      ctx.font = `bold ${size}px Arial`;
+      const metrics = ctx.measureText(text);
+      if (arch) {
+        let cursor = x;
+        for (const char of text) {
+          const advance = ctx.measureText(char).width;
+          const u = (cursor-x+advance/2)/metrics.width;
+          ctx.fillText(char, cursor, y-4*arch*u*(1-u));
+          cursor += advance;
+        }
+      } else ctx.fillText(text, x, y);
+      const top = y - metrics.actualBoundingBoxAscent - arch;
+      return { text, color: "#ffffff", font: "bold", orientation: arch ? "arch-up" : "horizontal",
+        box: { x: Math.round(x/720*1000), y: Math.floor(top/600*1000),
+          width: Math.ceil(metrics.width/720*1000), height: Math.ceil((y-top+2)/600*1000) } };
+    });
+    const vertical = "PROMO";
+    const position = { x: 699, y: 560 };
+    ctx.font = "bold 22px Arial";
+    const verticalMetrics = ctx.measureText(vertical);
+    ctx.save();
+    ctx.translate(position.x, position.y);
+    ctx.rotate(-Math.PI/2);
+    ctx.fillText(vertical, 0, 0);
+    ctx.restore();
+    const verticalBox = boxFor(position.x-verticalMetrics.actualBoundingBoxAscent,
+      position.y-verticalMetrics.actualBoundingBoxRight, position.x+verticalMetrics.actualBoundingBoxDescent+1,
+      position.y+verticalMetrics.actualBoundingBoxLeft+1);
+    const artwork = canvas.toDataURL("image/png");
+    return { artwork, plan: { background: "detailed", baseColor: "#111111", objects, texts: [
+      ...texts, {text: vertical, color:"#ffffff", font:"bold", orientation:"vertical", rotation:-90, box:verticalBox},
+    ] } };
+  });
+  await page.route("**/api/reference-design", route => route.fulfill({ json: fixture }));
+  await page.locator(".hero").getByRole("button", { name: "Diseñar mi vaso" }).click();
+  await page.getByRole("button", { name: "Empezar con una foto de referencia" }).click();
+  const dialog = page.getByRole("dialog", { name: "Diseñá desde una foto" });
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    dialog.getByRole("button", { name: "Elegir imagen", exact: true }).click(),
+  ]);
+  await chooser.setFiles({ name: "bandera.png", mimeType: "image/png", buffer: Buffer.from(fixture.artwork.split(",")[1], "base64") });
+  await dialog.getByRole("button", { name: "Reconstruir estampa" }).click();
+  await expect(dialog.getByText("Las piezas separadas se pueden editar de forma individual.")).toBeVisible();
+  await expect(dialog.getByText(/reconstrucción aproximada del fondo/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Abrir en el editor" }).click();
+  await expect(page).toHaveURL(/\/disenar$/);
+  const pieces = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)!).pieces as Record<string, {
+    x: number; y: number; text?: string; curve?: number; label?: string; scale?: number; scaleY?: number;
+    order: number; rotation?: number; asset?: string; vectorPath?: string;
+  }>, DRAFT_STORAGE_KEY);
+  const saved = Object.values(await pieces());
+  expect(saved.filter(piece => piece.text).map(piece => piece.text)).toEqual(fixture.plan.texts.map(piece => piece.text));
+  expect(saved.find(piece => piece.text === "EGRESADOS")?.curve).toBeGreaterThan(0);
+  expect(saved.find(piece => piece.text === "PROMO")?.rotation).toBe(-90);
+  const background = saved.find(piece => piece.label === "Ilustración de fondo")!;
+  const stripe = saved.find(piece => piece.label === "Franja dorada")!;
+  const badge = saved.find(piece => piece.label === "Escudo")!;
+  expect(background.asset).toBeTruthy();
+  expect(stripe.vectorPath).toBeTruthy();
+  expect(badge.asset).toBeTruthy();
+  expect(badge.order).toBeGreaterThan(background.order);
+  const name = saved.find(piece => piece.text === "LUCI")!;
+  const canvas = page.locator(".konva-wrap canvas").first();
+  const box = (await canvas.boundingBox())!;
+  const unit = box.width/720;
+  await page.locator(".konvajs-content").click({ position: { x: (name.x+6)*unit, y: (name.y+8)*unit } });
+  await page.getByRole("button", { name: "Editar", exact: true }).click();
+  await page.getByLabel("Contenido de la pieza").fill("LUCÍA");
+  await expect.poll(async () => Object.values(await pieces()).some(piece => piece.text === "LUCÍA")).toBe(true);
+  const inspector = page.getByRole("complementary", { name: "Editar pieza" });
+  await inspector.getByRole("button", { name: "Tamaño", exact: true }).click();
+  const size = inspector.getByRole("spinbutton", { name: "Tamaño" });
+  const target = Math.round(name.scale!*150);
+  await size.fill(String(target));
+  await size.press("Enter");
+  await expect.poll(async () => Object.values(await pieces()).find(piece => piece.text === "LUCÍA")?.scaleY)
+    .toBeCloseTo(name.scaleY!*target/(name.scale!*100), 2);
+  await page.getByRole("button", { name: "Cerrar menú" }).click();
+  const canvasBox = (await canvas.boundingBox())!;
+  const spot = { x: (badge.x+36)*canvasBox.width/720, y: (badge.y+22)*canvasBox.width/720 };
+  const center = { x: canvasBox.x+spot.x, y: canvasBox.y+spot.y };
+  const colorAtCenter = () => canvas.evaluate((element, {x,y}) => {
+    const art = element as HTMLCanvasElement;
+    const ratio = art.width/art.getBoundingClientRect().width;
+    return Array.from(art.getContext("2d")!.getImageData(Math.round(x*ratio),Math.round(y*ratio),1,1).data).slice(0,3);
+  }, spot);
+  await expect.poll(colorAtCenter).toEqual([240,208,92]);
+  const badgeId = Object.entries(await pieces()).find(([,piece]) => piece.label === "Escudo")![0];
+  await expect.poll(() => page.evaluate(spot => {
+    const konva = (window as Window & { Konva?: typeof import("konva").default }).Konva;
+    const stage = konva?.stages.find(item => item.container().closest(".konva-wrap"));
+    return stage?.getIntersection(spot)?.getParent()?.id();
+  }, spot)).toBe(badgeId);
+  await page.mouse.move(center.x,center.y);
+  await page.mouse.down();
+  await page.mouse.move(center.x-85,center.y+6,{steps:6});
+  await page.mouse.up();
+  await expect.poll(async () => Object.values(await pieces()).find(piece => piece.label === "Escudo")?.x).toBeLessThan(badge.x);
+  await expect.poll(async () => (await colorAtCenter())[0]).toBeLessThan(95);
+  expect(Object.values(await pieces()).find(piece => piece.label === "Ilustración de fondo")).toEqual(background);
+});
+
+for (const existingDraft of [false, true]) test(`reconstruye la estampa y abre un editor interactivo ${existingDraft ? "al reemplazar el borrador" : "sin borrador previo"}`, async ({ page }) => {
+  await page.setViewportSize(existingDraft ? { width: 1440, height: 900 } : { width: 390, height: 784 });
+  const fixture = { artwork: "" };
+  const reconstruction = Promise.withResolvers<void>();
+  await page.route("**/api/reference-design", async route => {
+    const request = route.request().postDataJSON();
+    expect(request.image).toMatch(/^data:image\/jpeg;base64,/);
+    if (request.mode === "reconstruct") {
+      await reconstruction.promise;
+      await route.fulfill({ json: { artwork: fixture.artwork, plan: existingDraft ? {
+        background: "simple", baseColor: "#0094cc", objects: [],
+        texts: [
+          { text: "EGRESADOS", color: "#ffffff", font: "condensed", orientation: "vertical",
+            box: { x: 278, y: 340, width: 80, height: 560 } },
+        ],
+      } : {
+        background: "simple", baseColor: "#963fd6",
+        objects: [
+          { label: "Franja naranja", box: { x: 247, y: 328, width: 450, height: 340 } },
+          { label: "Emblema", box: { x: 744, y: 700, width: 188, height: 275 } },
+        ],
+        texts: [{ text: "PILI", color: "#142335", font: "bold", orientation: "horizontal", box: { x: 342, y: 130, width: 230, height: 155 } }],
+      } } });
+      return;
+    }
+    expect(request.mode).toBe("layers");
+    await route.fulfill({ json: {
+      usable: true, baseColor: "#172e50", palette: ["#e7c36a", "#fdf8ee"], notes: ["Revisá la ubicación del escudo."],
+      layers: [
+        { kind: "shape", box: { x: 0, y: 450, width: 1000, height: 120 }, shape: "diagonal", color: "#e7c36a" },
+        { kind: "text", box: { x: 45, y: 75, width: 410, height: 180 }, color: "#fdf8ee", text: "PROMO DE PRUEBA", uncertain: false, font: "condensed" },
+      ],
+    } });
+  });
+  await page.addInitScript(({ key, draft }) => {
+    if (!sessionStorage.getItem("seeded-reference-test")) {
+      localStorage.setItem(key, JSON.stringify(draft));
+      sessionStorage.setItem("seeded-reference-test", "1");
+    }
+  }, { key: DRAFT_STORAGE_KEY, draft: { ...createDefaultDraft(), startMode: "manual", headline: "GASTON", cupColor: "#6431ae" } });
+  await page.goto("/disenar");
+  await expect(page.locator("main[data-ready=true]")).toBeVisible();
+  const oldDraft = await page.evaluate(key=>localStorage.getItem(key), DRAFT_STORAGE_KEY);
+  await page.getByRole("link", { name: "Volver al inicio" }).click();
+  await expect(page).toHaveURL(/\/$/);
+  if (!existingDraft) await page.evaluate(key=>localStorage.removeItem(key), DRAFT_STORAGE_KEY);
+  await page.locator(".hero").getByRole("button", { name: "Diseñar mi vaso" }).click();
+  await page.getByRole("button", { name: "Empezar con una foto de referencia" }).click();
+  if (existingDraft) {
+    const draftChoice = page.getByRole("dialog", { name: "Tenés un borrador local" });
+    await expect(draftChoice.getByText(/se eliminará junto con sus imágenes/)).toBeVisible();
+    expect(await page.evaluate(key => localStorage.getItem(key), DRAFT_STORAGE_KEY)).toBe(oldDraft);
+    await draftChoice.getByRole("button", { name: "Continuar con el borrador" }).click();
+    await expect(page.locator("main[data-ready=true]")).toBeVisible();
+    expect(await page.evaluate(key => localStorage.getItem(key), DRAFT_STORAGE_KEY)).toBe(oldDraft);
+    await page.getByRole("link", { name: "Volver al inicio" }).click();
+    await page.locator(".hero").getByRole("button", { name: "Diseñar mi vaso" }).click();
+    await page.getByRole("button", { name: "Empezar con una foto de referencia" }).click();
+    await page.evaluate(() => new Promise<void>((resolve, reject) => {
+      const request = indexedDB.open("vaso-guira-recursos", 1);
+      request.onsuccess = () => {
+        const db = request.result;
+        const tx = db.transaction("imagenes", "readwrite");
+        tx.objectStore("imagenes").put({ discarded: { blob: new Blob(["borrador"]) } }, "borrador");
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onerror = () => { db.close(); reject(tx.error); };
+      };
+      request.onerror = () => reject(request.error);
+    }));
+    await draftChoice.getByRole("button", { name: "Comenzar de cero" }).click();
+    await expect.poll(() => page.evaluate(key => localStorage.getItem(key), DRAFT_STORAGE_KEY)).toBeNull();
+    expect(await page.evaluate(() => new Promise<string[]>((resolve, reject) => {
+      const open = indexedDB.open("vaso-guira-recursos", 1);
+      open.onsuccess = () => {
+        const db = open.result;
+        const read = db.transaction("imagenes").objectStore("imagenes").get("borrador");
+        read.onsuccess = () => { db.close(); resolve(Object.keys(read.result ?? {})); };
+        read.onerror = () => { db.close(); reject(read.error); };
+      };
+      open.onerror = () => reject(open.error);
+    }))).toEqual([]);
+  }
+  const dialog = page.getByRole("dialog", { name: "Diseñá desde una foto" });
+  const sample = await page.evaluate(complex => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 360;
+    canvas.height = 240;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "#159d93";
+    ctx.fillRect(0, 0, 360, 240);
+    const photo = canvas.toDataURL("image/png").split(",")[1];
+    if (complex) {
+      ctx.fillStyle = "#0094cc";
+      ctx.fillRect(0, 0, 360, 240);
+      ctx.fillStyle = "#080808";
+      ctx.fillRect(0, 138, 360, 102);
+      for (let index = 0; index < 80; index++) {
+        ctx.beginPath();
+        ctx.arc((index * 47) % 360, 97 + index % 43, 2 + index % 7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.translate(124, 213);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold 22px Arial";
+      ctx.fillText("EGRESADOS", 0, 0);
+      return { photo, artwork: canvas.toDataURL("image/png") };
+    }
+    ctx.fillStyle = "#963fd6";
+    ctx.fillRect(0, 0, 360, 240);
+    ctx.fillStyle = "#ed8c29";
+    ctx.fillRect(90, 80, 160, 80);
+    ctx.fillStyle = "#142335";
+    ctx.font = "bold 42px Arial";
+    ctx.fillText("PILI", 128, 65);
+    ctx.fillStyle = "#3eceff";
+    ctx.beginPath(); ctx.arc(300, 200, 28, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = "#fff700";
+    ctx.beginPath(); ctx.arc(306, 196, 14, 0, Math.PI*2); ctx.fill();
+    return { photo, artwork: canvas.toDataURL("image/png") };
+  }, existingDraft);
+  fixture.artwork = sample.artwork;
+  await expect(dialog.getByRole("button", { name: "Reconstruir estampa", exact: true })).toHaveCount(0);
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    dialog.getByRole("button", { name: "Elegir imagen", exact: true }).click(),
+  ]);
+  await chooser.setFiles({ name: "referencia.png", mimeType: "image/png", buffer: Buffer.from(sample.photo, "base64") });
+  await expect(dialog.getByText("referencia.png", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Cambiar foto" })).toBeEnabled();
+  await expect(dialog.getByRole("img", { name: "Foto de referencia para recortar" })).toBeVisible();
+  await dialog.getByLabel("Izquierda").press("ArrowRight");
+  await dialog.getByLabel("Cómo importar el diseño").selectOption("layers");
+  await dialog.getByRole("button", { name: "Analizar foto" }).click();
+  await expect(dialog.getByRole("img", { name: "Propuesta para el frente y el dorso del vaso" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Ajustar recorte" }).click();
+  await dialog.getByLabel("Cómo importar el diseño").selectOption("reconstruct");
+  await dialog.getByRole("button", { name: "Reconstruir estampa" }).click();
+  try {
+    await expect(dialog.getByRole("status")).toContainText("Reconstruyendo tu estampa");
+    await expect(dialog.getByRole("status")).toHaveCSS("caret-color", "rgba(0, 0, 0, 0)");
+    await expect(dialog).toHaveCSS("user-select", "none");
+    await expect(dialog.getByRole("button", { name: "Cerrar opciones" })).toHaveCount(0);
+    await page.mouse.click(4, 4);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("img", { name: "Foto de referencia para recortar" })).toHaveCount(0);
+    const wrap = dialog.locator(".reference-loading-wrap");
+    await expect(wrap).toHaveCSS("animation-name", "reference-cup-wrap");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect(wrap).toHaveCSS("animation-name", "none");
+  } finally {
+    reconstruction.resolve();
+  }
+  await expect(dialog.getByRole("img", { name: "Estampa reconstruida sobre la plantilla plana" })).toBeVisible();
+  if (!existingDraft) {
+    const keepOriginal = dialog.getByRole("checkbox", { name: "Conservar la estampa completa" });
+    await keepOriginal.check();
+    await expect(dialog.getByText("Podés mover y redimensionar la estampa completa en el editor.")).toBeVisible();
+    await keepOriginal.uncheck();
+  }
+  const whiteRows = (element: Element) => {
+    const canvas = element as HTMLCanvasElement;
+    const pixels = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height).data;
+    const rows = new Set<number>();
+    for (let y = Math.floor(canvas.height*.30); y < canvas.height*.91; y++) {
+      for (let x = Math.floor(canvas.width*.27); x < canvas.width*.39; x++) {
+        const i = (y*canvas.width+x)*4;
+        if (pixels[i] > 240 && pixels[i+1] > 240 && pixels[i+2] > 240) rows.add(y);
+      }
+    }
+    return rows.size / canvas.height;
+  };
+  const preview = dialog.getByRole("img", { name: "Estampa reconstruida sobre la plantilla plana" });
+  if (existingDraft) await expect.poll(() => preview.evaluate(whiteRows)).toBeGreaterThan(.35);
+  await expect(dialog.getByText("Reconstruyendo tu estampa")).toHaveCount(0);
+  await expect(dialog).not.toHaveCSS("caret-color", "rgba(0, 0, 0, 0)");
+  await expect(dialog.getByRole("button", { name: "Cerrar opciones" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Abrir en el editor" }).click();
+  await expect(page).toHaveURL(/\/disenar$/);
+  await expect(page.locator(".design-start-dialog:modal")).toHaveCount(0);
+  await expect(page.locator(".designer-layout-pro")).toHaveAttribute("data-templates", "false");
+  await expect.poll(()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)!).cupColor,DRAFT_STORAGE_KEY)).toBe(existingDraft ? "#0094cc" : "#963fd6");
+  await expect(page.getByRole("button", { name: "Diseños prearmados", includeHidden: true })).toHaveCount(0);
+  await expect(page.locator(".template-gallery")).toHaveCount(0);
+  await page.getByRole("button", { name: "Agregar detalles" }).click({ timeout: 5000 });
+  await expect(page.getByRole("dialog", { name: "Catálogo de detalles" })).toBeVisible();
+  await page.getByRole("button", { name: "Cerrar detalles" }).click();
+  const canvas = page.locator(".konva-wrap canvas").first();
+  const readPieces = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)!).pieces as Record<string, {
+    x?: number; y?: number; text?: string; label?: string; asset?: string; vectorPath?: string;
+  }>, DRAFT_STORAGE_KEY);
+  const showsImage = () => canvas.evaluate(element => {
+    const canvas = element as HTMLCanvasElement;
+    const pixels = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height).data;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i] === 237 && pixels[i+1] === 140 && pixels[i+2] === 41) return true;
+    }
+    return false;
+  });
+  if (existingDraft) {
+    await expect.poll(() => canvas.evaluate(whiteRows)).toBeGreaterThan(.35);
+    const imported = Object.keys(await readPieces()).filter(id => id.startsWith("logo:") || id.includes(":reference-"));
+    expect(imported).toEqual([expect.stringMatching(/^logo:/)]);
+  } else {
+    await expect.poll(showsImage).toBe(true);
+  }
+  if (!existingDraft) {
+    const pieces = await readPieces();
+    const text = pieces["slogan:reference-0"];
+    const object = Object.entries(pieces).find(([,piece])=>piece.label==="Emblema");
+    expect(text?.text).toBe("PILI");
+    expect(Object.values(pieces).find(piece=>piece.label==="Franja naranja")?.vectorPath).toBeTruthy();
+    expect(object?.[1].asset).toBeTruthy();
+    const box = (await canvas.boundingBox())!;
+    const unit = box.width/720;
+    await page.locator(".konvajs-content").click({ position: { x: (text.x!+6)*unit, y: (text.y!+14)*unit } });
+    await page.getByRole("button",{ name: "Editar", exact: true }).click();
+    const field = page.getByLabel("Contenido de la pieza");
+    await field.fill("GASTON");
+    const lines = () => page.evaluate(() => {
+      const konva = (window as Window & { Konva?: typeof import("konva").default }).Konva;
+      const stage = konva?.stages.find(item => item.container().closest(".konva-wrap"));
+      const piece = stage?.findOne("#slogan:reference-0");
+      const text = (piece as import("konva/lib/Group").Group | undefined)?.findOne<import("konva/lib/shapes/Text").Text>("Text");
+      return text?.textArr.map(line=>line.text);
+    });
+    await expect.poll(lines).toEqual(["GASTON"]);
+    await field.press("End");
+    await field.press("Enter");
+    await field.pressSequentially("PROMO");
+    await expect.poll(lines).toEqual(["GASTON", "PROMO"]);
+    await expect.poll(async()=> (await readPieces())["slogan:reference-0"]?.text).toBe("GASTON\nPROMO");
+    await page.getByRole("button",{ name: "Cerrar menú" }).click();
+    const [id, piece] = object!;
+    const start = { x: box.x+(piece.x!+30)*unit, y: box.y+(piece.y!+30)*unit };
+    await page.mouse.move(start.x,start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x-28,start.y-16,{steps:6});
+    await page.mouse.up();
+    await expect.poll(async()=> (await readPieces())[id].x).toBeLessThan(piece.x!);
+  }
+  await page.reload();
+  if (existingDraft) await expect.poll(() => canvas.evaluate(whiteRows)).toBeGreaterThan(.35);
+  else await expect.poll(showsImage).toBe(true);
+  await expect(page.locator(".designer-layout-pro")).toHaveAttribute("data-templates", "false");
+  const pieces = await readPieces();
+  if (existingDraft) expect(Object.keys(pieces).filter(key => key.startsWith("logo:"))).toHaveLength(1);
+  else {
+    expect(pieces["slogan:reference-0"].text).toBe("GASTON\nPROMO");
+    expect(Object.values(pieces).some(piece=>piece.label==="Emblema" && !!piece.asset)).toBe(true);
+  }
+
+  await page.getByRole("link", { name: "Volver al inicio" }).click();
+  await page.locator(".hero").getByRole("button", { name: "Diseñar mi vaso" }).click();
+  await page.getByRole("button", { name: "Diseñar a mano" }).click();
+  await page.getByRole("dialog", { name: "Tenés un borrador local" }).getByRole("button", { name: "Comenzar de cero" }).click();
+  await expect(page.locator("main[data-ready=true]")).toBeVisible();
+  await expect(page.locator(".designer-layout-pro")).toHaveAttribute("data-templates", "true");
+  const fresh = await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), DRAFT_STORAGE_KEY);
+  expect(fresh.startMode).not.toBe("reference");
+  expect(fresh.cupColor).toBe(createDefaultDraft().cupColor);
+  expect(Object.keys(fresh.pieces).some(id => /^(logo:|slogan:reference-|import:)/.test(id))).toBe(false);
+  if (!existingDraft) await page.getByRole("button", { name: "Diseños prearmados" }).click();
+  await expect(page.getByRole("button", { name: /Elegir modelo 1:/ })).toBeVisible();
+});
+
+test("permite cancelar o reemplazar desde otra foto un diseño de referencia", async ({page}) => {
+  await page.setViewportSize({width:390,height:820});
+  await page.addInitScript(({key, draft}) => {
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify(draft));
+  }, {key: DRAFT_STORAGE_KEY, draft: {...createDefaultDraft(), startMode: "reference", studentNamePlacementPrompted: true,
+    pieces: { "slogan:previous": { text: "BORRADOR ANTERIOR" } } }});
+  await page.goto("/disenar");
+  await expect(page.locator("main[data-ready=true]")).toBeVisible();
+  const change = page.getByRole("button", {name: "Cambiar foto"});
+  await change.click();
+  const warning = page.getByRole("dialog", {name: "¿Reemplazar el diseño?"});
+  await expect(warning.getByText(/se descartará todo el borrador/)).toBeVisible();
+  await warning.getByRole("button", {name: "Conservar borrador"}).click();
+  const read = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)!), DRAFT_STORAGE_KEY);
+  expect((await read()).pieces["slogan:previous"].text).toBe("BORRADOR ANTERIOR");
+
+  await change.click();
+  await warning.getByRole("button", {name: "Continuar", exact: true}).click();
+  const modal = page.getByRole("dialog", {name: "Diseñá desde otra foto"});
+  const png = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
+  await page.route("**/api/reference-design", route => route.fulfill({ json: {
+    usable: true, baseColor: "#336699", palette: [], notes: [], layers: [{ kind: "text", text: "NUEVA ESTAMPA",
+      color: "#ffffff", font: "bold", uncertain: false, box: {x:100,y:100,width:350,height:150} }],
+  } }));
+  await modal.locator("input[type=file]").setInputFiles({name:"foto.png",mimeType:"image/png",buffer:Buffer.from(png,"base64")});
+  await modal.getByLabel("Cómo importar el diseño").selectOption("layers");
+  await modal.getByRole("button", {name: "Analizar foto"}).click();
+  const replace = modal.getByRole("button", {name: "Reemplazar diseño"});
+  await expect(replace).toBeVisible();
+  expect((await read()).pieces["slogan:previous"].text).toBe("BORRADOR ANTERIOR");
+  await replace.click();
+  await expect(modal).toBeHidden();
+  await expect.poll(async () => (await read()).pieces["slogan:reference-0"]?.text).toBe("NUEVA ESTAMPA");
+  expect((await read()).pieces["slogan:previous"]).toBeUndefined();
+  await expect(page.locator(".designer-layout-pro")).toHaveAttribute("data-templates", "false");
+});
+
+test("redimensiona desde la esquina y los cuatro lados y deshace cada gesto", async ({page})=>{
   await page.setViewportSize({width:1680,height:900});
   await page.goto("/disenar");
   const stage=page.locator(".konva-wrap .konvajs-content");
@@ -268,18 +1121,39 @@ test("redimensiona desde la esquina y deshace el gesto completo", async ({page})
   const box=(await stage.boundingBox())!;
   const unit=box.width/720;
   await stage.click({position:{x:180*unit,y:195*unit}});
-  await page.mouse.move(box.x+320*unit,box.y+309*unit);
+  await page.mouse.move(box.x+320*unit,box.y+237*unit);
   await page.mouse.down();
-  await page.mouse.move(box.x+376*unit,box.y+338*unit,{steps:8});
+  await page.mouse.move(box.x+376*unit,box.y+252*unit,{steps:8});
   await page.mouse.up();
   const scale = ()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)!).pieces.headline?.scale ?? 1,DRAFT_STORAGE_KEY);
   await expect.poll(scale).toBeGreaterThan(1.15);
   await page.getByRole("region", {name: "Editor del diseño"}).press("Control+z");
   await expect.poll(scale).toBe(1);
+  const geometry = () => page.evaluate(key => {
+    const piece = JSON.parse(localStorage.getItem(key)!).pieces.headline;
+    return { x: piece?.x ?? 40, y: piece?.y ?? 165, widthScale: piece?.scale ?? 1, heightScale: piece?.scaleY ?? piece?.scale ?? 1 };
+  }, DRAFT_STORAGE_KEY);
+  for (const [x, y, dx, dy] of [[40, 201, -30, 0], [320, 201, 30, 0], [180, 165, 0, -30], [180, 237, 0, 30]]) {
+    await stage.click({ position: { x: 180*unit, y: 195*unit } });
+    await page.mouse.move(box.x+x*unit, box.y+y*unit);
+    await page.mouse.down();
+    await page.mouse.move(box.x+(x+dx)*unit, box.y+(y+dy)*unit, { steps: 8 });
+    await page.mouse.up();
+    await expect.poll(async () => {
+      const size = await geometry();
+      return dx ? size.widthScale : size.heightScale;
+    }).toBeGreaterThan(1.07);
+    const size = await geometry();
+    expect(dx ? size.heightScale : size.widthScale).toBeCloseTo(1, 5);
+    if (dx < 0) expect(Math.abs(size.x+280*size.widthScale-320)).toBeLessThan(1);
+    if (dy < 0) expect(Math.abs(size.y+72*size.heightScale-237)).toBeLessThan(1);
+    await page.getByRole("region", {name: "Editor del diseño"}).press("Control+z");
+    await expect.poll(geometry).toEqual({ x:40, y:165, widthScale:1, heightScale:1 });
+  }
   await stage.click({position:{x:180*unit,y:195*unit}});
   const resetBox=(await stage.boundingBox())!;
-  const cx=resetBox.x+180*unit, cy=resetBox.y+237*unit;
-  const radius=72*unit+50;
+  const cx=resetBox.x+180*unit, cy=resetBox.y+201*unit;
+  const radius=36*unit+50;
   await page.mouse.move(cx,cy-radius);
   await page.mouse.down();
   await page.mouse.move(cx+radius,cy,{steps:10});
@@ -296,7 +1170,7 @@ test("aplica los controles contextuales de texto, trazo e imagen", async ({page}
   const button=(name:string)=>panel.getByRole("button",{name,exact:true});
   const submenu=async(name:string)=>button(name).click();
   const back=()=>button("Volver").click();
-  await page.getByRole("button",{name:/Agregar texto/}).click();
+  await addFreeText(page);
   await panel.getByLabel("Contenido de la pieza").fill("ÚLTIMO AÑO");
   await submenu("Color");
   await expect(panel.getByLabel("Relleno")).toBeVisible();
@@ -431,6 +1305,7 @@ test("aplica un nuevo color al lienzo y a los 23 diseños prearmados", async ({p
   await expect.poll(()=>artwork.evaluate(paintsGreen,green.channels)).toBe(true);
   await expect(thumbnails).toHaveCount(23);
   for(const thumbnail of await thumbnails.all()) {
+    await thumbnail.scrollIntoViewIfNeeded();
     const faces = thumbnail.locator(".template-cup canvas");
     await expect(faces).toHaveCount(2);
     await expect.poll(async () => (await Promise.all((await faces.all()).map(face => face.evaluate(paintsGreen,green.channels)))).some(Boolean)).toBe(true);
@@ -462,7 +1337,7 @@ test("agrega textos independientes sin ampliar el panel de configuración", asyn
   await page.goto("/disenar");
   await expect(page.getByLabel("Elegir un texto del lienzo")).toHaveCount(0);
   for(let i=1;i<=6;i++){
-    await page.getByRole("button",{name:/Agregar texto/}).click();
+    await addFreeText(page);
     await page.getByLabel("Contenido de la pieza").fill("Inscripción "+i);
   }
   await expect(page.locator(".control-panel .piece-content")).toHaveCount(0);
@@ -622,10 +1497,9 @@ test("agrega y edita texto desde un celular por HTTP en la red local",async({pag
   await page.locator("main[data-ready=true]").waitFor();
   const errors:string[]=[];
   page.on("pageerror",error=>errors.push(error.message));
-  const add=page.getByRole("button",{name:"Agregar texto",exact:true});
   const input=page.getByLabel("Contenido de la pieza");
   for(const text of ["Promo Norte","Turno tarde"]){
-    await add.click();
+    await addFreeText(page);
     expect(errors).toEqual([]);
     await expect(input).toHaveValue("Nuevo texto");
     await input.fill(text);
@@ -646,19 +1520,19 @@ test("al escribir en móvil el campo permanece dentro del panel y el área de di
   await expect(cup).toBeVisible();
   const geometry=()=>Promise.all([stage,cup,tools].map(el=>el.boundingBox()));
   const initial=await geometry();
-  await tools.getByRole("button",{name:"Agregar texto"}).click();
+  await addFreeText(page);
   const field=page.getByLabel("Contenido de la pieza");
   await expect(field).not.toBeFocused();
   const fieldBefore=await field.boundingBox();
   await field.click();
   await expect(field).toBeFocused();
   expect(await field.boundingBox()).toEqual(fieldBefore);
-  await expect(page.locator(".piece-inspector input").first()).toBeFocused();
+  await expect(page.locator(".piece-inspector textarea")).toBeFocused();
   await field.fill("Egresados");
   expect(await geometry()).toEqual(initial);
   await field.press("Enter");
-  await expect(field).not.toBeFocused();
-  await expect(field).toHaveValue("Egresados");
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("Egresados\n");
   expect(await geometry()).toEqual(initial);
 });
 
@@ -683,7 +1557,7 @@ test("el catálogo mantiene su tamaño al pasar de franjas a banderas en celular
 });
 
 for (const width of [390, 1440]) {
-  test(`historial y restablecimiento del primer modelo en ${width}px`, async ({page}) => {
+  test(`historial de edición sin restablecimiento general en ${width}px`, async ({page}) => {
     await page.setViewportSize({width, height:850});
     await page.goto("/disenar");
     const button = (name:string) => page.getByRole("button",{name,exact:true});
@@ -694,22 +1568,19 @@ for (const width of [390, 1440]) {
     };
     await expect(button("Deshacer")).toBeDisabled();
     await choose("Elegir modelo 2: Tribuna");
-    const original = await stored();
     await choose("Elegir modelo 3: Órbita");
-    await button("Agregar texto").click();
+    await addFreeText(page);
     await button("Cerrar menú").click();
     await button("Deshacer").click();
     await expect.poll(async () => Object.values((await stored()).pieces).some(p => (p as {text?:string}).text === "Nuevo texto")).toBe(false);
     await button("Rehacer").click();
     await expect.poll(async () => Object.values((await stored()).pieces).some(p => (p as {text?:string}).text === "Nuevo texto")).toBe(true);
+    const current = await stored();
     await page.reload();
-    await button("Restablecer diseño inicial").click();
-    await expect.poll(stored).toEqual(original);
-    await button("Deshacer").click();
-    await expect.poll(async () => (await stored()).modelId).toBe(3);
-    await button("Rehacer").click();
-    await expect.poll(stored).toEqual(original);
-    await expect(button("Restablecer diseño inicial")).toBeInViewport();
+    const history = page.getByRole("group", { name: "Historial del diseño" });
+    await expect(history.getByRole("button")).toHaveCount(2);
+    await expect(page.getByRole("button", { name: "Restablecer diseño inicial", includeHidden: true })).toHaveCount(0);
+    await expect.poll(stored).toEqual(current);
   });
 }
 
@@ -813,6 +1684,44 @@ test("amplía franjas y laureles y busca banderas y emojis",async({page})=>{
   await expect.poll(()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)!).details.at(-1).symbol,DRAFT_STORAGE_KEY)).toBe("flag:jp");
 });
 
+test("carga banderas en celular y dibuja la bandera elegida en el lienzo",async({browser})=>{
+  const context=await browser.newContext({viewport:{width:390,height:784},hasTouch:true,isMobile:true});
+  try {
+    const page=await context.newPage();
+    await skipEditorTour(page);
+    await page.route("**/flags/af",route=>route.fulfill({status:503,body:""}));
+    await page.goto("/disenar");
+    await page.getByRole("button",{name:"Agregar detalles"}).tap();
+    const catalog=page.getByRole("dialog",{name:"Catálogo de detalles"});
+    await catalog.getByRole("tab",{name:"Banderas"}).tap();
+    const unavailable=catalog.getByRole("button",{name:"Afganistán",exact:true});
+    await expect(unavailable).toContainText("No disponible");
+    await expect(unavailable).toBeDisabled();
+
+    await catalog.getByRole("searchbox").fill("japon");
+    const flag=catalog.getByRole("button",{name:"Japón",exact:true});
+    await expect(flag).toBeEnabled();
+    expect(await flag.locator("img").evaluate(image=>(image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+
+    const canvas=page.locator(".konva-wrap canvas").first();
+    const hasRedDisc=()=>canvas.evaluate(element=>{
+      const canvas=element as HTMLCanvasElement;
+      const pixels=canvas.getContext("2d")!.getImageData(0,0,canvas.width,canvas.height).data;
+      for(let index=0;index<pixels.length;index+=4) {
+        if(pixels[index]===188&&pixels[index+1]===0&&pixels[index+2]===45&&pixels[index+3]===255)return true;
+      }
+      return false;
+    });
+    expect(await hasRedDisc()).toBe(false);
+    await flag.tap();
+    await expect.poll(hasRedDisc).toBe(true);
+    await page.reload();
+    await expect.poll(hasRedDisc).toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
 test("procesa una imagen transparente con IA y restaura el original",async({page})=>{
   await page.setViewportSize({width:390,height:784});
   await page.goto("/disenar");
@@ -847,13 +1756,14 @@ test("procesa una imagen transparente con IA y restaura el original",async({page
   });
   expect(alpha).toEqual([0,255]);
   await dialog.getByRole("button",{name:"Aplicar al diseño"}).click();
+  await expect(dialog).toBeHidden();
   await page.reload();
   const stage=page.locator(".konva-wrap .konvajs-content");
   await expect(stage).toBeVisible();
   const bounds=(await stage.boundingBox())!;
   await expect(async()=>{
     await stage.click({position:{x:bounds.width*550/720,y:bounds.height*100/560}});
-    await expect(inspector.getByRole("button",{name:"Editar",exact:true})).toBeVisible({timeout:400});
+    await expect(inspector).toHaveAttribute("title","Imagen o logo",{timeout:400});
   }).toPass({timeout:8_000});
   await inspector.getByRole("button",{name:"Editar",exact:true}).click();
   await inspector.getByRole("button",{name:"Mejorar imagen"}).click();
@@ -861,6 +1771,7 @@ test("procesa una imagen transparente con IA y restaura el original",async({page
   await dialog.getByRole("button",{name:"Restaurar imagen original"}).click();
   await expect(dialog.getByText("48 × 32 px",{exact:true})).toBeVisible();
   await dialog.getByRole("button",{name:"Aplicar al diseño"}).click();
+  await expect(dialog).toBeHidden();
   await inspector.getByRole("button",{name:"Mejorar imagen"}).click();
   await expect(dialog.getByText("48 × 32 px",{exact:true})).toBeVisible();
 });

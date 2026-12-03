@@ -22,7 +22,7 @@ function usePreview(blob:Blob|undefined){
 
 export function ImageEditor({current,original,longestPrintCm,close,apply,storageError}:{
   current:EditableImage;original:EditableImage;longestPrintCm:number;close:()=>void;storageError:boolean;
-  apply:(change:{png:Blob;analysis:ImageAnalysis}|{restore:true})=>void;
+  apply:(change:{png:Blob;analysis:ImageAnalysis}|{restore:true})=>Promise<void>;
 }){
   const dialog=useRef<HTMLDialogElement>(null);
   const titleId=useId();
@@ -31,6 +31,7 @@ export function ImageEditor({current,original,longestPrintCm,close,apply,storage
   const [restore,setRestore]=useState(false);
   const [showOriginal,setShowOriginal]=useState(false);
   const [confirmBackground,setConfirmBackground]=useState(false);
+  const [applying,setApplying]=useState(false);
   const staging=usePreview(result?.png);
   const base=restore?original:current;
   const blob=result?.png??base.blob;
@@ -53,10 +54,20 @@ export function ImageEditor({current,original,longestPrintCm,close,apply,storage
     setShowOriginal(false);
     setResult(previous=>next.png||!previous?.png?next:{...previous,note:next.note,scaleFallback:next.scaleFallback});
   }
-  return <dialog ref={dialog} className="image-editor" aria-labelledby={titleId} onCancel={event=>{event.preventDefault();close();}}>
+  async function applyChanges() {
+    if (applying || progress || !hasChanges) return;
+    setApplying(true);
+    try {
+      if(result?.png) await apply({png:result.png,analysis:result.analysis});
+      else if(restore) await apply({restore:true});
+    } finally {
+      setApplying(false);
+    }
+  }
+  return <dialog ref={dialog} className="image-editor" aria-labelledby={titleId} onCancel={event=>{event.preventDefault();if(!applying)close();}}>
     <header>
       <h2 id={titleId}>Mejorar imagen</h2>
-      <button type="button" className="image-editor-close" aria-label="Cerrar editor de imagen" onClick={close}><PieceIcon name="Cerrar"/></button>
+      <button type="button" className="image-editor-close" disabled={applying} aria-label="Cerrar editor de imagen" onClick={close}><PieceIcon name="Cerrar"/></button>
     </header>
     <div className="image-editor-preview"><Image src={preview} alt={showOriginal?"Imagen original":"Vista previa de la imagen"} width={520} height={300} unoptimized/></div>
     {hasComparison&&<div className="image-editor-compare" role="group" aria-label="Comparar antes y después">
@@ -70,14 +81,14 @@ export function ImageEditor({current,original,longestPrintCm,close,apply,storage
       {!canScale(stats,4)&&<p>Las ampliaciones respetan un máximo de 12 megapíxeles y 6000 px por lado.</p>}
       {(stats.soft||stats.pixelated||stats.noisy)&&<p>Posibles problemas: {[stats.soft&&"desenfoque",stats.pixelated&&"pixelación",stats.noisy&&"ruido"].filter(Boolean).join(", ")}.</p>}
     </div>}
-    <div className="image-editor-tools" role="group" aria-label="Mejoras de imagen">
+    <fieldset className="image-editor-tools" aria-label="Mejoras de imagen" disabled={applying}>
       <button type="button" disabled={!!progress} onClick={()=>void edit("auto")}>Mejora automática</button>
       <button type="button" disabled={!!progress} onClick={()=>void edit("sharpen")}>Mejorar nitidez</button>
       <button type="button" disabled={!!progress} onClick={()=>setConfirmBackground(true)}>Eliminar fondo</button>
       <button type="button" disabled={!!progress||!!stats&&!canScale(stats,2)} onClick={()=>void edit("2x")}>Aumentar resolución 2×</button>
       <button type="button" disabled={!!progress||!!stats&&!canScale(stats,4)} onClick={()=>void edit("4x")}>Aumentar resolución 4×</button>
       <button type="button" disabled={!!progress||!hasComparison} onClick={()=>{setResult(undefined);setRestore(current.blob!==original.blob);setError("");setShowOriginal(false);}}>Restaurar imagen original</button>
-    </div>
+    </fieldset>
     {confirmBackground&&<div className="image-editor-confirm">
       <p>Si el fondo forma parte del diseño, conservalo. Podés revisar el recorte antes de aplicarlo.</p>
       <button type="button" onClick={()=>setConfirmBackground(false)}>Conservar fondo</button>
@@ -92,10 +103,8 @@ export function ImageEditor({current,original,longestPrintCm,close,apply,storage
     {error&&<p className="image-editor-error" role="alert">{error}</p>}
     {storageError&&<p role="status">El navegador solo pudo conservar esta imagen durante la sesión.</p>}
     <div className="image-editor-actions">
-      <button type="button" className="image-editor-primary" disabled={!hasChanges||!!progress} onClick={()=>{
-        if(result?.png)apply({png:result.png,analysis:result.analysis});
-        else if(restore)apply({restore:true});
-      }}>Aplicar al diseño</button>
+      <button type="button" className="image-editor-primary" disabled={!hasChanges||!!progress||applying}
+        onClick={()=>void applyChanges()}>{applying?"Aplicando…":"Aplicar al diseño"}</button>
     </div>
   </dialog>;
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import * as T from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
@@ -9,6 +9,8 @@ import { circumference, drawCupFace, fold, outerHeight, printAngle, printStart, 
 
 // All lengths are in centimetres. Angles start at +Z; the handle sits at -X.
 const halfHeight = outerHeight / 2;
+const faceWidth = 164;
+const faceHeight = Math.round(faceWidth * outerHeight / (2 * radius));
 
 function foldedSheet() {
   // Trace the lower return, exterior and upper return. The V coordinate is
@@ -61,7 +63,11 @@ function embossing() {
   return map;
 }
 
-export default function CupViewer({ subscribe, capture, children }: { capture: (snapshot: (() => string) | null) => void; subscribe: (listener: (canvas: HTMLCanvasElement) => void) => () => void; children: (texture: string | null) => ReactNode }) {
+export default function CupViewer({ subscribe, trimmedArtwork = false, collapseLabel = "Volver al editor" }: {
+  subscribe: (listener: (canvas: HTMLCanvasElement) => void) => () => void;
+  trimmedArtwork?: boolean;
+  collapseLabel?: string;
+}) {
   const host = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDialogElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -78,8 +84,17 @@ export default function CupViewer({ subscribe, capture, children }: { capture: (
   }
   const sceneAPI = useRef<{ face: (back: boolean) => void; setExpanded: (full: boolean) => void; zoom: (factor: number) => void; fit: () => void } | null>(null);
   const [unavailable, setUnavailable] = useState(false);
+  const front = useRef<HTMLCanvasElement>(null);
+  const back = useRef<HTMLCanvasElement>(null);
 
-  const [fallbackTexture, setFallbackTexture] = useState<string | null>(null);
+  useEffect(() => {
+    if (!unavailable || !front.current || !back.current) return;
+    const faces = [front.current, back.current];
+    const contexts = faces.map(face => face.getContext("2d")!);
+    return subscribe(artwork => {
+      contexts.forEach((context, face) => drawCupFace(artwork, context, face, faceWidth, faceHeight, 0, trimmedArtwork));
+    });
+  }, [unavailable, subscribe, trimmedArtwork]);
 
   useEffect(() => {
     const panel = host.current!;
@@ -87,35 +102,13 @@ export default function CupViewer({ subscribe, capture, children }: { capture: (
     try { renderer = new T.WebGLRenderer({ antialias: true, alpha: true }); }
     catch {
       queueMicrotask(() => setUnavailable(true));
-      const faces = document.createElement("canvas");
-      const width = 164;
-      faces.width = width * 2;
-      faces.height = Math.round(width * outerHeight / (2 * radius));
-      const projection = faces.getContext("2d")!;
-      const stop = subscribe(canvas => {
-        for (let face = 0; face < 2; face++) {
-          drawCupFace(canvas, projection, face, width, faces.height, face * width);
-        }
-        setFallbackTexture(faces.toDataURL());
-        capture(() => {
-          const sample = document.createElement("canvas");
-          sample.width = 480; sample.height = 440;
-          const ctx = sample.getContext("2d")!;
-          ctx.fillStyle = "#f5f7fa"; ctx.fillRect(0, 0, 480, 440);
-          for (let face = 0; face < 2; face++) {
-            ctx.drawImage(faces, face * width, 0, width, faces.height, 36 + face * 236, (sample.height - faces.height) / 2, width, faces.height);
-          }
-          return sample.toDataURL("image/png");
-        });
-      });
-      return () => { stop(); capture(null); };
+      return;
     }
     // Drawing-buffer pixels must never contribute to the observed panel size.
     Object.assign(renderer.domElement.style, {
       position: "absolute", inset: "0", width: "100%", height: "100%", display: "block",
     });
     panel.appendChild(renderer.domElement);
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     const scene = new T.Scene();
     const camera = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, 200);
     camera.position.set(0, 5, 45);
@@ -178,22 +171,28 @@ export default function CupViewer({ subscribe, capture, children }: { capture: (
     strip.setFromPoints(outline);
     strip.closePath();
     add(new T.ExtrudeGeometry(strip, {depth: 1.5, bevelEnabled: false}), steel).position.z = -.75;
+    const rivets = new T.InstancedMesh(new T.SphereGeometry(.19, 16, 10), steel, 4);
+    const rivetTransform = new T.Object3D();
+    rivetTransform.scale.set(.45, 1, 1);
+    let rivetIndex = 0;
     for (const y of [6, -5.3]) {
       add(new T.BoxGeometry(.14, 1.3, 1.55), steel).position.set(-radius, y, 0);
       for (const z of [-.48, .48]) {
-        const rivet = add(new T.SphereGeometry(.19, 16, 10), steel);
-        rivet.scale.x = .45;
-        rivet.position.set(-radius - .08, y + (y > 0 ? .35 : -.35), z);
+        rivetTransform.position.set(-radius - .08, y + (y > 0 ? .35 : -.35), z);
+        rivetTransform.updateMatrix();
+        rivets.setMatrixAt(rivetIndex++, rivetTransform.matrix);
       }
     }
+    scene.add(rivets);
     // Metal comb resting alongside the cup, with a sleeve around the tines.
     const scraper = new T.Group();
     scraper.rotation.z = .14;
-    for (let i = 0; i < 7; i++) {
-      const tine = new T.Mesh(new T.CylinderGeometry(.055, .055, 12, 10), steel);
-      tine.position.set((i - 3) * .12, 4, 0);
-      scraper.add(tine);
+    const tines = new T.InstancedMesh(new T.CylinderGeometry(.055, .055, 12, 10), steel, 7);
+    const translation = new T.Matrix4();
+    for (let i = 0; i < tines.count; i++) {
+      tines.setMatrixAt(i, translation.makeTranslation((i - 3) * .12, 4, 0));
     }
+    scraper.add(tines);
     const grip = new T.Mesh(new T.CylinderGeometry(.47, .47, 9, 24), steel);
     grip.scale.z = .50;
     grip.position.y = -6.35;
@@ -209,8 +208,43 @@ export default function CupViewer({ subscribe, capture, children }: { capture: (
     controls.target.copy(sphere.center);
     camera.position.add(sphere.center);
     controls.update();
-    const render = () => renderer.render(scene, camera);
+    const print = document.createElement("canvas");
+    const context = print.getContext("2d")!;
+    const wrap = new T.CanvasTexture(print);
+    wrap.generateMipmaps = false;
+    wrap.minFilter = T.LinearFilter;
+    wrap.colorSpace = T.SRGBColorSpace;
+    ink.map = wrap;
+    ink.needsUpdate = true;
+    const touch = matchMedia("(pointer: coarse)").matches;
+    let visible = false;
+    let frameId = 0;
+    let source: HTMLCanvasElement | null = null;
+    let textureDirty = true;
+    function renderNow() {
+      if (source && textureDirty) {
+        const strip = trimmedArtwork ? { x: 0, width: source.width } : printStrip(source.width);
+        if (strip.width && source.height) {
+          context.drawImage(source, strip.x, 0, strip.width, source.height, 0, 0, print.width, print.height);
+          wrap.needsUpdate = true;
+          textureDirty = false;
+        }
+      }
+      renderer.render(scene, camera);
+    }
+    function render() {
+      if (frameId || (!visible && !controls.enableZoom)) return;
+      frameId = requestAnimationFrame(() => {
+        frameId = 0;
+        if (visible || controls.enableZoom) renderNow();
+      });
+    }
     controls.addEventListener("change", render);
+    const visibility = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      if (visible) render();
+    });
+    visibility.observe(panel);
     function frame() {
       const { clientWidth: w, clientHeight: h } = panel;
       if (!w || !h) return;
@@ -229,31 +263,26 @@ export default function CupViewer({ subscribe, capture, children }: { capture: (
       camera.right = camera.top * aspect;
       camera.left = -camera.right;
       camera.updateProjectionMatrix();
-      renderer.setSize(w, h, false);
+      const density = Math.min(devicePixelRatio, touch && !controls.enableZoom ?
+        Math.max(1, Math.min(1.25, Math.sqrt(240_000/(w*h)))) : 2);
+      if (renderer.getPixelRatio() !== density) renderer.setPixelRatio(density);
+      const viewport = renderer.getSize(new T.Vector2());
+      if (viewport.x !== w || viewport.y !== h) renderer.setSize(w, h, false);
+      const width = touch && !controls.enableZoom ? 756 : 1080;
+      if (print.width !== width) {
+        print.width = width;
+        print.height = Math.round(width * sheetHeight / sheetWidth);
+        textureDirty = true;
+      }
       render();
     }
     const resize = new ResizeObserver(frame);
     resize.observe(panel);
-    const print = document.createElement("canvas");
-    print.width = 1080;
-    print.height = 840;
-    const context = print.getContext("2d")!;
-    const wrap = new T.CanvasTexture(print);
-    wrap.generateMipmaps = false;
-    wrap.minFilter = T.LinearFilter;
-    wrap.colorSpace = T.SRGBColorSpace;
-    ink.map = wrap;
-    ink.needsUpdate = true;
     const unsubscribe = subscribe(canvas => {
-      const strip = printStrip(canvas.width);
-      if (!strip.width || !canvas.height) return;
-      context.fillStyle = "#fff";
-      context.fillRect(0, 0, print.width, print.height);
-      context.drawImage(canvas, strip.x, 0, strip.width, canvas.height, 0, 0, print.width, print.height);
-      wrap.needsUpdate = true;
+      source = canvas;
+      textureDirty = true;
       render();
     });
-    capture(() => { render(); return renderer.domElement.toDataURL("image/png"); });
     sceneAPI.current = {
       setExpanded(full) {
         controls.enableZoom = full;
@@ -271,25 +300,33 @@ export default function CupViewer({ subscribe, capture, children }: { capture: (
       face(back) { camera.position.set(0, 5, back ? -45 : 45).add(controls.target); controls.update(); render(); }
     };
     return () => {
-      capture(null);
       sceneAPI.current = null;
       unsubscribe();
       resize.disconnect();
+      visibility.disconnect();
+      cancelAnimationFrame(frameId);
       controls.dispose();
+      rivets.dispose();
+      tines.dispose();
       scene.traverse(part => { if (part instanceof T.Mesh) part.geometry.dispose(); });
       for (const resource of [ink, steel, plastic, shell, relief, wrap, lighting, renderer]) resource.dispose();
       shell.normalMap?.dispose();
       renderer.domElement.remove();
     };
-  }, [subscribe, capture]);
+  }, [subscribe, trimmedArtwork]);
   return <section className="cup-viewer" aria-label="Vista 3D del vaso">
     <dialog open ref={stage} className="cup-stage" aria-label="Previsualización del vaso"
       onCancel={event => { event.preventDefault(); changeView(false); }}>
       <div ref={host} hidden={unavailable} className="cup-viewport"
         style={{ position: "relative", width: "100%", contain: "strict", overflow: "hidden" }} />
-      {unavailable && <><p>La vista 3D requiere WebGL 2. Vista del frente y dorso:</p>{children(fallbackTexture)}</>}
-      <button type="button" ref={toggle} className="cup-expand" aria-label={expanded ? "Volver al editor" : "Ampliar vista del vaso"}
-        title={expanded ? "Volver al editor" : "Ampliar vista del vaso"} onClick={() => changeView(!expanded)}>
+      {unavailable && <><p>La vista 3D requiere WebGL 2. Vista del frente y dorso:</p>
+        <div className="dual-preview">
+          <CupFace side="front" canvasRef={front} />
+          <CupFace side="back" canvasRef={back} />
+        </div>
+      </>}
+      <button type="button" ref={toggle} className="cup-expand" aria-label={expanded ? collapseLabel : "Ampliar vista del vaso"}
+        title={expanded ? collapseLabel : "Ampliar vista del vaso"} onClick={() => changeView(!expanded)}>
         <PieceIcon name={expanded ? "Cerrar" : "Ampliar"} />
       </button>
       {expanded && !unavailable && <div className="cup-zoom" role="group" aria-label="Zoom del vaso">
@@ -301,4 +338,20 @@ export default function CupViewer({ subscribe, capture, children }: { capture: (
     {!unavailable &&
       <div className="viewer-caption"><p>Arrastrá para girar el vaso.</p></div>}
   </section>;
+}
+
+function CupFace({ side, canvasRef }: { side: "front" | "back"; canvasRef: RefObject<HTMLCanvasElement | null> }) {
+  const label = side === "front" ? "Frente" : "Dorso";
+  return <figure className={`physical-preview ${side}`} aria-label={`Previsualización del ${label.toLowerCase()}`}>
+    <div className="cup-hardware">
+      <div className="metal-handle" aria-hidden="true" />
+      <div className="metal-leg" aria-hidden="true" />
+      <div className="cup-vessel">
+        <canvas ref={canvasRef} className="cup-texture" width={faceWidth} height={faceHeight} aria-hidden="true" />
+        <div className="cup-dimples" aria-hidden="true" />
+        <div className="cup-gloss" aria-hidden="true" />
+      </div>
+    </div>
+    <figcaption>{label}</figcaption>
+  </figure>;
 }

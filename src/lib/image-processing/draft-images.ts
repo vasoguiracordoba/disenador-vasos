@@ -37,3 +37,16 @@ export async function writeDraftImages(images:Record<string,StoredImage>){
     transaction.onerror=()=>reject(transaction.error);
   });
 }
+
+export async function storeDraftImage(id:string,image:StoredImage){
+  const db=await database();
+  return new Promise<void>((resolve,reject)=>{
+    const transaction=db.transaction(store,"readwrite");
+    const entries=transaction.objectStore(store);
+    const current=entries.get("borrador");
+    current.onsuccess=()=>entries.put({...current.result,[id]:image},"borrador");
+    transaction.oncomplete=()=>resolve();
+    transaction.onabort=()=>reject(transaction.error);
+    transaction.onerror=()=>reject(transaction.error);
+  });
+}

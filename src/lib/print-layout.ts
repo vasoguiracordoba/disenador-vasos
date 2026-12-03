@@ -19,9 +19,9 @@ export function printStrip(width: number) {
 
 export function drawCupFace(
   artwork: HTMLCanvasElement, context: CanvasRenderingContext2D,
-  face: number, width: number, height: number, offset = 0,
+  face: number, width: number, height: number, offset = 0, trimmed = false,
 ) {
-  const strip = printStrip(artwork.width);
+  const strip = trimmed ? { x: 0, width: artwork.width } : printStrip(artwork.width);
   if (!strip.width || !artwork.height) return;
   context.fillStyle = "#fff";
   context.fillRect(offset, 0, width, height);

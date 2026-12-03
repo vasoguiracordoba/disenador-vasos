@@ -1,0 +1,15 @@
+{
+  "name": "vaso-guira-r2-local",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-11-29",
+  "r2_buckets": [{
+    "binding": "DESIGN_IMAGES",
+    "bucket_name": "finished-designs",
+    "local_dev": {
+      "experimental_s3_credentials": {
+        "accessKeyId": "local-access-key-id",
+        "secretAccessKey": "local-secret-access-key"
+      }
+    }
+  }]
+}

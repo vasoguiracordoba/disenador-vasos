@@ -1,7 +1,22 @@
 import {modelVector,vectorIds} from "./model-vectors";
 import { z } from "zod";
+import { isInternationalContactPhone } from "./contact-phone";
 
 export const DRAFT_STORAGE_KEY = "vaso-guira:draft:v3";
+export const maxOrderNames = 400;
+export const maxOrderNamesLength = 8000;
+export const minCupQuantity = 1;
+export const maxCupQuantity = 400;
+
+export function minimumCupQuantity(nameCount: number) {
+  return Math.max(minCupQuantity, Math.min(nameCount, maxOrderNames));
+}
+
+export function isCupQuantity(value: number, nameCount = 0) {
+  return Number.isInteger(value) && value >= minimumCupQuantity(nameCount) && value <= maxCupQuantity;
+}
+export const minPieceScale = .1;
+export const maxPieceScale = 6;
 export function createPieceId():string {
   if(typeof crypto.randomUUID==="function")return crypto.randomUUID();
   // HTTP LAN previews expose getRandomValues but not randomUUID.
@@ -21,20 +36,31 @@ const designDetailSchema = z.object({
 });
 export type DesignDetail = z.infer<typeof designDetailSchema>;
 const pieceStyle = z.object({
+  label:z.string().max(60).optional(),
   vectorPath:z.string().max(360000).optional(),
   paletteIndex:z.number().int().nonnegative().optional(),
   asset:z.string().optional(), originalAsset:z.string().optional(), shadowOpacity:z.number().optional(), shadowBlur:z.number().optional(), shadowY:z.number().optional(),
   vertical:z.boolean().optional(), border:z.string().optional(), borderWidth:z.number().optional(),
   shadow:z.string().optional(), shadowOffset:z.number().optional(), thickness:z.number().optional(),
   curve:z.number().min(-100).max(100).optional(),
-  x:z.number().optional(), y:z.number().optional(), scale:z.number().min(.1).max(6).optional(),
+  x:z.number().optional(), y:z.number().optional(),
+  scale:z.number().min(minPieceScale).max(maxPieceScale).optional(),
+  scaleY:z.number().min(minPieceScale).max(maxPieceScale).optional(),
   rotation:z.number().optional(), color:z.string().optional(), font:z.string().optional(),
   align:z.enum(["left","center","right"]).optional(), order:z.number().optional(),
   hidden:z.boolean().optional(), text:z.string().max(80).optional(),
+  textWidth:z.number().min(1).max(720).optional(), textSize:z.number().min(1).max(560).optional(),
+  imageSize:z.number().positive().max(720).optional(),
+  alphaHit:z.boolean().optional(),
 });
 export type PieceStyle = z.infer<typeof pieceStyle>;
 export const textLabels = {headline:"Texto principal",studentName:"Nombre del alumno",slogan:"Frase secundaria",specialty:"Especialidad"};
 export type TextKey = keyof typeof textLabels;
+export function defaultPieceFont(key: TextKey, edition: DesignDraft["edition"]) {
+  if (key !== "headline") return "Arial";
+  return edition ? "Barlow Condensed" : "Impact, Arial Black";
+}
+
 export function textKey(id:string): TextKey | undefined {
   const key=id.split(":")[0];
   return Object.hasOwn(textLabels,key) ? key as TextKey : undefined;
@@ -49,6 +75,8 @@ export const designDraftSchema = z.object({
   additionalColors:z.array(z.string().regex(/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i)).default([]),
   paletteLinks:z.record(z.string(),z.number().int().nonnegative()).optional(),
   edition:z.literal([1, 2, 3, 4]).optional(),
+  startMode:z.enum(["manual", "reference"]).optional(),
+  studentNamePlacementPrompted:z.boolean().optional(),
   templateApplied:z.boolean().optional(),
   promoYear: z.string().max(4), studentName: z.string().max(36), specialty: z.string().max(50),
   modelId: z.number().int().min(1).max(23), headline: z.string().max(36), slogan: z.string().max(80),
@@ -56,12 +84,19 @@ export const designDraftSchema = z.object({
   printColor: z.string().regex(/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i), extraColor: z.string().regex(/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i),
   fontSize: z.number().min(28).max(100), headlineX: z.number().min(-100).max(650),
   headlineY: z.number().min(0).max(500), sloganX: z.number().min(-100).max(650),
-  sloganY: z.number().min(0).max(500), names: z.string().max(8000),
+  sloganY: z.number().min(0).max(500), names: z.string().max(maxOrderNamesLength),
   customerName: z.string().max(100), customerPhone: z.string().max(30),
+  customerPhoneCountry: z.string().regex(/^[A-Z]{2}$/).optional(),
+  cupQuantity: z.number().int().min(minCupQuantity).max(maxCupQuantity).optional(),
   details: z.array(designDetailSchema).max(80),
   pieces:z.record(z.string(),pieceStyle).default({}),
 });
 export type DesignDraft = z.infer<typeof designDraftSchema>;
+export const publicArtworkSchema = designDraftSchema.omit({
+  names: true, customerName: true, customerPhone: true, customerPhoneCountry: true,
+  initialTemplate: true, templateApplied: true, cupQuantity: true, studentNamePlacementPrompted: true,
+}).extend({ pieces: z.record(z.string(), pieceStyle.omit({ label: true, asset: true, originalAsset: true })).default({}) });
+export type PublicArtwork = z.infer<typeof publicArtworkSchema>;
 
 export function designPalette(draft:DesignDraft) {
   return [draft.cupColor,draft.secondaryColor,draft.printColor,draft.extraColor,...draft.additionalColors];
@@ -118,9 +153,13 @@ export function removePaletteColor(draft:DesignDraft,index:number):DesignDraft {
 }
 
 export function orderedPieces(draft: DesignDraft, hasLogo: boolean) {
-  const ids = [...vectorIds(draft.modelId,draft.additionalColors.length,draft.edition), ...Object.keys(textLabels), ...(hasLogo && draft.pieces.logo ? ["logo"] : []), ...draft.details.map(d => d.id),
-    ...Object.keys(draft.pieces).filter(id => id.includes(":") && ((id.startsWith("import:") && draft.pieces[id]?.vectorPath) || modelVector(id,draft.modelId,draft.additionalColors.length,draft.edition) || textKey(id) || (hasLogo && id.startsWith("logo:"))))];
-  const rank = (id:string) => draft.pieces[id]?.order ?? (modelVector(id,draft.modelId,draft.additionalColors.length,draft.edition) ? -1 : 0);
+  const reference = draft.startMode === "reference";
+  const templateVector = (id: string) => !reference && modelVector(id, draft.modelId, draft.additionalColors.length, draft.edition);
+  const builtInText = reference ? Object.keys(textLabels).filter(id => draft.pieces[id]?.hidden === false) : Object.keys(textLabels);
+  const ids = [...(reference ? [] : vectorIds(draft.modelId,draft.additionalColors.length,draft.edition)), ...builtInText,
+    ...(hasLogo && draft.pieces.logo ? ["logo"] : []), ...draft.details.map(d => d.id),
+    ...Object.keys(draft.pieces).filter(id => id.includes(":") && ((id.startsWith("import:") && draft.pieces[id]?.vectorPath) || templateVector(id) || textKey(id) || (hasLogo && id.startsWith("logo:"))))];
+  const rank = (id:string) => draft.pieces[id]?.order ?? (templateVector(id) ? -1 : 0);
   return ids.filter(id => !draft.pieces[id]?.hidden).sort((a,b) => rank(a)-rank(b));
 }
 
@@ -140,18 +179,51 @@ export function createDefaultDraft(date = new Date()): DesignDraft {
   return { ...EMPTY_DRAFT, edition:1, details: [], promoYear: year, headline: `PROMO ${year}` };
 }
 
+export function restoreDraftStartMode(draft: DesignDraft): DesignDraft {
+  if (draft.startMode) return draft;
+  const imported = Object.entries(draft.pieces).some(([id, piece]) =>
+    id.startsWith("slogan:reference-") || (id.startsWith("logo:") && piece.imageSize !== undefined) ||
+    (id.startsWith("import:") && !!piece.vectorPath && draft.pieces.headline?.hidden));
+  return imported ? { ...draft, startMode: "reference" } : draft;
+}
+
 export function parseStoredDraft(value: string | null): DesignDraft {
   if (!value) return createDefaultDraft();
-  try { const parsed = designDraftSchema.safeParse(JSON.parse(value)); return parsed.success ? parsed.data : createDefaultDraft(); }
+  try {
+    const parsed = designDraftSchema.safeParse(JSON.parse(value));
+    if (!parsed.success) return createDefaultDraft();
+    return restoreDraftStartMode(parsed.data);
+  }
   catch { return createDefaultDraft(); }
 }
 
+export function formatName(name: string) {
+  return name.trim().toLocaleLowerCase("es").split(/\s+/u).map(word =>
+    word.replace(/^\p{L}/u, letter => letter.toLocaleUpperCase("es"))
+  ).join(" ");
+}
+
 export function getNames(value: string): string[] {
-  return value.split(/[\n,]/).map((name) => name.trim()).filter(Boolean);
+  return value.split(/[\n,]/).map(formatName).filter(Boolean);
+}
+
+export function orderNamesDraft(names: string[], entry: string) {
+  const pending = getNames(entry);
+  const submitted = [...names, ...pending].join("\n");
+  const count = names.length + pending.length;
+  return { names, pending, submitted, count, invalid: count > maxOrderNames || submitted.length > maxOrderNamesLength };
+}
+
+export function hasStudentNamePlacement(draft: DesignDraft) {
+  const piece = draft.pieces.studentName;
+  const visible = draft.startMode === "reference" ? piece?.hidden === false : !piece?.hidden;
+  return visible && Boolean((piece?.text ?? draft.studentName ?? "").trim());
 }
 
 export function isContactComplete(draft: DesignDraft): boolean {
-  return draft.customerName.trim().length >= 2 && draft.customerPhone.replace(/\D/g, "").length >= 8;
+  const phone = draft.customerPhone.trim();
+  return draft.customerName.trim().length >= 2 &&
+    (phone.startsWith("+") ? isInternationalContactPhone(phone) : phone.replace(/\D/g, "").length >= 8);
 }
 
 export function createDetail(kind: DetailKind, label: string, symbol: string, color: string): DesignDetail {

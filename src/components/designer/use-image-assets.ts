@@ -1,12 +1,12 @@
 "use client";
 
 import {useEffect,useMemo,useRef,useState} from "react";
-import {readDraftImages,writeDraftImages,type StoredImage} from "@/lib/image-processing/draft-images";
+import {readDraftImages,storeDraftImage,writeDraftImages,type StoredImage} from "@/lib/image-processing/draft-images";
 import type {DesignDraft} from "@/lib/design";
 
 export type EditableImage=StoredImage&{url:string};
 
-export function useImageAssets(draft:DesignDraft,persist:boolean){
+export function useImageAssets(draft:DesignDraft,persist:boolean,seed?:Record<string,StoredImage>){
   const [assets,setAssets]=useState<Record<string,EditableImage>>({});
   const [ready,setReady]=useState(false);
   const [storageError,setStorageError]=useState(false);
@@ -19,7 +19,7 @@ export function useImageAssets(draft:DesignDraft,persist:boolean){
   },[]);
   useEffect(()=>{
     let active=true;
-    if(persist)readDraftImages().then(saved=>{
+    if(persist || seed) (persist ? readDraftImages() : Promise.resolve(seed ?? {})).then(saved=>{
       if(!active)return;
       const restored=Object.fromEntries(Object.entries(saved).map(([id,image])=>{
         const url=URL.createObjectURL(image.blob);
@@ -32,7 +32,7 @@ export function useImageAssets(draft:DesignDraft,persist:boolean){
       if(active){setStorageError(true);setReady(true);}
     });
     return ()=>{active=false;};
-  },[persist]);
+  },[persist,seed]);
   useEffect(()=>{
     if(!persist||!ready||storageError)return;
     const snapshot:Record<string,StoredImage>={};
@@ -55,5 +55,19 @@ export function useImageAssets(draft:DesignDraft,persist:boolean){
     urls.current.add(url);
     setAssets(current=>({...current,[id]:{blob,url,analysis}}));
   }
-  return {assets,images,registerImage,storageError};
+  function replaceImages(images:Record<string,StoredImage>){
+    urls.current.forEach(url=>URL.revokeObjectURL(url));
+    urls.current.clear();
+    setAssets(Object.fromEntries(Object.entries(images).map(([id,image])=>{
+      const url=URL.createObjectURL(image.blob);
+      urls.current.add(url);
+      return [id,{...image,url}];
+    })));
+  }
+  async function saveImage(id:string,blob:Blob,analysis?:StoredImage["analysis"]){
+    if(!persist||storageError)return;
+    try { await storeDraftImage(id,{blob,analysis}); }
+    catch { setStorageError(true); }
+  }
+  return {assets,images,registerImage,replaceImages,saveImage,storageError};
 }

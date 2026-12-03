@@ -1,21 +1,30 @@
 "use client";
 
-import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Text as MeasureText } from "konva/lib/shapes/Text";
 import type Konva from "konva";
 import { Group, Image as KonvaImage, Layer, Line, Path, Rect, Stage, Text, TextPath, Transformer } from "react-konva";
 import { detailArt } from "@/lib/detail-catalog";
 import { emojiArtworkUrl } from "@/lib/emoji-artwork";
 import { modelVector } from "@/lib/model-vectors";
-import { drawCupFace, foldMargin, outerHeight, radius, sideMargin } from "@/lib/print-layout";
+import { drawCupFace, foldMargin, outerHeight, printStrip, radius, sideMargin } from "@/lib/print-layout";
 import { imageSizeOnCanvas } from "@/lib/image-processing/types";
-import { additionalFonts } from "./designer-fonts";
-import { artworkInk, orderedPieces, textKey, type PieceStyle, type DesignDetail, type DesignDraft } from "@/lib/design";
+import { additionalFonts, bundledFonts, loadCanvasFont } from "./designer-fonts";
+import { artworkInk, defaultPieceFont, maxPieceScale, minPieceScale, orderedPieces, textKey, type PieceStyle, type DesignDetail, type DesignDraft } from "@/lib/design";
+import { productionPixels } from "@/lib/production-layout";
+
+const PrintImages = createContext<ReadonlyMap<string, HTMLImageElement> | null>(null);
+
+const resizeAnchors = ["top-left", "top-center", "top-right", "middle-left", "middle-right",
+  "bottom-left", "bottom-center", "bottom-right"];
+const clampScale = (value:number) => Math.min(maxPieceScale, Math.max(minPieceScale, value));
 
 type CanvasProps = {
   images: Record<string, string>;
   geometryRef: RefObject<((patch: PieceStyle) => PieceStyle) | null>;
   inspectorRef: RefObject<HTMLElement | null>;
+  inspectorOpen: boolean;
+  inspectorVisible: boolean;
   draft: DesignDraft;
   logoUrl: string | null;
   selected: string | null;
@@ -43,18 +52,55 @@ function OutlinedStroke({geometry,color,thickness,effects,scale=1,join="round"}:
   </>;
 }
 
-function UploadedImage({ src, shadow, size = imageSizeOnCanvas, fallback }: { src: string; shadow: Shadow; size?:number; fallback?:React.ReactNode }) {
-  const [image, setImage] = useState<HTMLImageElement | null>(null);
+function UploadedImage({ src, shadow, size = imageSizeOnCanvas, fallback, alphaHit }: {
+  src: string; shadow: Shadow; size?: number; fallback?: React.ReactNode; alphaHit?: boolean;
+}) {
+  const nodeRef = useRef<Konva.Image>(null);
+  const preloaded = useContext(PrintImages)?.get(src);
+  const [loaded, setLoaded] = useState<{ src: string; image: HTMLImageElement | ImageBitmap }>();
   const [failedSource, setFailedSource] = useState<string>();
   useEffect(() => {
-    const nextImage = new window.Image();
-    nextImage.onload = () => setImage(nextImage);
-    nextImage.onerror = () => setFailedSource(src);
-    nextImage.src = src;
-    return () => { nextImage.onload = null; nextImage.onerror = null; };
-  }, [src]);
+    if (preloaded) return;
+    let active = true;
+    let bitmap: ImageBitmap | undefined;
+    const original = new window.Image();
+    original.decoding = "async";
+    original.onload = async () => {
+      await original.decode().catch(() => {});
+      if (!active) return;
+      const limit = 1440;
+      const longest = Math.max(original.naturalWidth, original.naturalHeight);
+      if (longest > limit && typeof createImageBitmap === "function") {
+        // Render a bounded copy. The full image stays available in the draft and image editor.
+        bitmap = await createImageBitmap(original, {
+          resizeWidth: Math.max(1, Math.round(original.naturalWidth*limit/longest)),
+          resizeHeight: Math.max(1, Math.round(original.naturalHeight*limit/longest)),
+          resizeQuality: "high",
+        }).catch(() => undefined);
+      }
+      if (active) setLoaded({ src, image: bitmap ?? original });
+      else bitmap?.close();
+    };
+    original.onerror = () => { if (active) setFailedSource(src); };
+    original.src = src;
+    return () => {
+      active = false;
+      original.onload = original.onerror = null;
+      bitmap?.close();
+    };
+  }, [src, preloaded]);
+  const image = preloaded ?? (loaded?.src === src ? loaded.image : undefined);
+  const { shadowEnabled } = shadow;
+  useLayoutEffect(() => {
+    const node = nodeRef.current;
+    if (!node || !image || !alphaHit || failedSource === src || shadowEnabled) return;
+    node.cache({ pixelRatio: 2 });
+    node.drawHitFromCache(12);
+    node.getLayer()?.batchDraw();
+    return () => { node.clearCache(); };
+  }, [image, alphaHit, size, src, failedSource, shadowEnabled]);
   if(failedSource===src) return fallback ?? null;
-  return image ? <KonvaImage {...shadow} image={image} width={size * image.width / Math.max(image.width, image.height)} height={size * image.height / Math.max(image.width, image.height)} /> : null;
+  return image ? <KonvaImage ref={nodeRef} {...shadow} image={image} width={size * image.width / Math.max(image.width, image.height)} height={size * image.height / Math.max(image.width, image.height)} /> : null;
 }
 
 function FlatEmojiFallback({detail,shadow}:{detail:DesignDetail;shadow:Shadow}) {
@@ -67,19 +113,26 @@ function FlatEmojiFallback({detail,shadow}:{detail:DesignDetail;shadow:Shadow}) 
   return ready ? <Text {...shadow} text={detail.symbol} fill={detail.color} fontSize={detail.size} fontFamily="Noto Emoji, sans-serif"/> : null;
 }
 
-function CurvedText({ content, width, size, font, bold, curve, align, fill, effects }: {
-  content: string; width: number; size: number; font: string; bold: boolean; curve: number;
-  align: "left" | "center" | "right"; fill: string; effects: Shadow;
+function ArtworkText({ content, width, size, font, bold, curve, align, fill, effects }: {
+  content: string; width: number; size: number; font: string; bold: boolean; curve?: number;
+  align: "left" | "center" | "right"; fill: string; effects: InkEffects;
 }) {
-  const lines = useMemo(() => {
-    const measure = new MeasureText({ text: content, width, fontFamily: font, fontSize: size, fontStyle: bold ? "bold" : "normal" });
-    const result = measure.textArr.map(line => line.text);
+  const fontStyle = bold ? "bold" : "normal";
+  const fittedWidth = useMemo(() => {
+    const measure = new MeasureText({ text: content, fontFamily: font, fontSize: size, fontStyle });
+    const result = Math.max(width, Math.ceil(measure.width()) + 1);
     measure.destroy();
     return result;
-  }, [content, width, font, size, bold]);
-  return lines.map((line, i) => <TextPath key={i} {...effects} text={line} y={i * size} align={align} fill={fill}
-    fontSize={size} fontFamily={font} fontStyle={bold ? "bold" : "normal"}
-    data={`M 0 ${size / 2} Q ${width / 2} ${size / 2 - curve * 2} ${width} ${size / 2}`} />);
+  }, [content, width, font, size, fontStyle]);
+  // Grow the text without moving its left edge, center or right edge, according to alignment.
+  const x = (width - fittedWidth) * (align === "center" ? .5 : align === "right" ? 1 : 0);
+  if (curve) {
+    return content.split(/\r?\n/).map((line, i) => <TextPath key={i} {...effects} text={line} x={x} y={i * size} align={align} fill={fill}
+      fontSize={size} fontFamily={font} fontStyle={fontStyle}
+      data={`M 0 ${size / 2} Q ${fittedWidth / 2} ${size / 2 - curve * 2} ${fittedWidth} ${size / 2}`} />);
+  }
+  return <Text {...effects} x={x} width={fittedWidth} wrap="none" text={content} align={align} fill={fill}
+    fontSize={size} fontFamily={font} fontStyle={fontStyle} />;
 }
 
 function DetailNode({ detail, thickness = 12, effects }: { detail: DesignDetail; thickness?: number; effects: InkEffects }) {
@@ -104,105 +157,154 @@ function DetailNode({ detail, thickness = 12, effects }: { detail: DesignDetail;
 
 type ArtworkProps = Pick<CanvasProps, "draft" | "images" | "logoUrl">;
 function useCanvasFont(font:string|undefined){
+  const printing = useContext(PrintImages) !== null;
   const [loaded,setLoaded]=useState<string>();
-  const load=font!==undefined&&additionalFonts.has(font);
+  const load=font!==undefined&&(additionalFonts.has(font)||bundledFonts.includes(font));
   useEffect(()=>{
-    if(!load)return;
+    if(!font || !load || printing)return;
     let active=true;
-    const weights=[400,700];
-    void Promise.allSettled(weights.map(weight=>document.fonts.load(weight+' 16px "'+font+'"'))).then(()=>{
+    void loadCanvasFont(font).then(()=>{
       if(active)setLoaded(font);
     });
     return ()=>{active=false;};
-  },[font,load]);
-  return load&&loaded!==font?undefined:font;
+  },[font,load,printing]);
+  return !printing&&load&&loaded!==font?undefined:font;
 }
 
-function ArtworkPiece({ id, draft, images, logoUrl, childrenProps }: ArtworkProps & { id: string; childrenProps?: React.ComponentProps<typeof Group> }) {
+const ArtworkPiece = memo(function ArtworkPiece({ id, draft, images, logoUrl, childrenProps }: ArtworkProps & { id: string; childrenProps?: React.ComponentProps<typeof Group> }) {
   const style = draft.pieces[id] ?? {};
-  const font=useCanvasFont(style.font);
+  const key = textKey(id);
+  const font=useCanvasFont(key ? style.font ?? defaultPieceFont(key, draft.edition) : undefined);
   if (style.hidden) return null;
   const vector = modelVector(id, draft.modelId, draft.additionalColors.length, draft.edition);
   const colorSlot = style.paletteIndex ?? vector?.slot ?? 2;
   const vectorColor = style.color ?? artworkInk(draft, colorSlot);
-  const key = textKey(id);
   const detail = draft.details.find(d => d.id === id);
   const layout = {
     headline: [draft.headlineX, draft.headlineY, 280, draft.fontSize],
     slogan: [draft.sloganX, draft.sloganY, 280, 25], studentName: [80, 435, 200, 24], specialty: [430, 435, 220, 23],
   };
-  const [x, y, width, size] = key ? layout[key] : [vector?.x ?? detail?.x ?? 510, vector?.y ?? detail?.y ?? 75, 130, 130];
+  const [x, y, defaultWidth, defaultSize] = key ? layout[key] : [vector?.x ?? detail?.x ?? 510, vector?.y ?? detail?.y ?? 75, 130, 130];
+  const width = style.textWidth ?? defaultWidth;
+  const size = style.textSize ?? defaultSize;
   const content = key ? style.text ?? draft[key] : "";
-  const lockup = draft.edition && key === "headline" && !style.vertical && !style.curve
-    ? /^(PROMO)\s+(\d{2,4})$/i.exec(content.trim()) : null;
-  const titleFont = font ?? "Barlow Condensed";
-  const displayed = style.vertical ? Array.from(content).join("\n") : content;
+  const displayed = style.vertical ? content.split(/\r?\n/).map(line => Array.from(line).join("\n")).join("\n") : content;
   const effects = {
     stroke: style.border, strokeWidth: style.borderWidth ?? 0, fillAfterStrokeEnabled: true,
     shadowColor: style.shadow, shadowEnabled: !!style.shadow, shadowOpacity: (style.shadowOpacity ?? 65) / 100, shadowBlur: style.shadowBlur, shadowOffsetX: style.shadowOffset, shadowOffsetY: style.shadowY ?? style.shadowOffset
   };
   return <Group id={id} x={style.x ?? x} y={style.y ?? y} rotation={style.rotation ?? detail?.rotation ?? 0}
-    scaleX={style.scale ?? 1} scaleY={style.scale ?? 1} {...childrenProps}>
-    {lockup ? <>
-      <Text {...effects} width={width} text={lockup[1]} align={style.align ?? "center"}
-        stroke={style.border ?? draft.cupColor} strokeWidth={style.borderWidth ?? 1.8}
-        fontFamily={titleFont} fontStyle="bold" fontSize={size * .61} height={size * .7} ellipsis
-        fill={vectorColor} />
-      <Text {...effects} y={size * .7} width={width} text={lockup[2]} align={style.align ?? "center"}
-        fontFamily={titleFont} fontStyle="bold" fontSize={size * 1.3} height={size * 1.3}
-        stroke={style.border ?? draft.cupColor} strokeWidth={style.borderWidth ?? 1.8} fill={vectorColor} />
-    </> : key && style.curve && !style.vertical ? <CurvedText effects={effects} content={content} width={width} size={size} curve={style.curve}
+    scaleX={style.scale ?? 1} scaleY={style.scaleY ?? style.scale ?? 1} {...childrenProps}>
+    {key ? <ArtworkText effects={effects} content={displayed} width={width} size={size} curve={style.vertical ? undefined : style.curve}
       align={style.align ?? "center"} fill={vectorColor}
-      font={font ?? (key === "headline" ? "Impact, Arial Black" : "Arial")} bold={key !== "headline"} />
-      : key ? <Text {...effects} width={width} text={displayed} align={style.align ?? "center"} fill={vectorColor}
-        fontSize={size} fontFamily={font ?? (key === "headline" ? "Impact, Arial Black" : "Arial")} fontStyle={key === "headline" ? "normal" : "bold"} />
+      font={font ?? "Arial"}
+      bold={key !== "headline" || !!draft.edition} />
         : style.vectorPath ? <Path {...effects} data={style.vectorPath} fill={vectorColor} />
           : vector?.kind === "path" ? <Path {...effects} data={vector.data} fill={vectorColor} />
           : vector?.kind === "rect" ? <Rect {...effects} width={vector.width} height={vector.height} fill={vectorColor} />
             : vector?.kind === "line" ? <OutlinedStroke geometry={{points:vector.points}} color={vectorColor}
                 thickness={style.thickness ?? vector.thickness} effects={effects} join="miter"/>
               : vector ? <Line {...effects} points={vector.points} closed fill={vectorColor} lineJoin="miter"/>
-                : detail ? <DetailNode effects={effects} thickness={style.thickness} detail={{ ...detail, color: style.color ?? detail.color }} /> : logoUrl && images[style.asset ?? "logo"] && <UploadedImage src={images[style.asset ?? 'logo']} shadow={effects} />}
+                : detail ? <DetailNode effects={effects} thickness={style.thickness} detail={{ ...detail, color: style.color ?? detail.color }} /> : logoUrl && images[style.asset ?? "logo"] && <UploadedImage src={images[style.asset ?? 'logo']} shadow={effects} size={style.imageSize} alphaHit={!!childrenProps && style.alphaHit} />}
   </Group>;
-}
+});
 
-export function TemplatePreview({ draft, images, logoUrl }: ArtworkProps) {
+export function TemplatePreview({ draft, images, logoUrl, showFlat = false, flatOnly = false, lazy = false, onFlatArtwork }: ArtworkProps & {
+  showFlat?: boolean; flatOnly?: boolean; lazy?: boolean; onFlatArtwork?: (canvas: HTMLCanvasElement) => void;
+}) {
+  const card = useRef<HTMLSpanElement>(null);
+  const [inView, setInView] = useState(!lazy);
   const artwork = useRef<Konva.Layer>(null);
   const front = useRef<HTMLCanvasElement>(null);
   const back = useRef<HTMLCanvasElement>(null);
+  const flat = useRef<HTMLCanvasElement>(null);
   const width = 144;
   const height = Math.round(width * outerHeight / (2 * radius));
+  const stageWidth = showFlat || flatOnly ? 720 : 360;
+  const stageHeight = stageWidth * 560 / 720;
+  const strip = printStrip(stageWidth);
   useEffect(() => {
-    const layer = artwork.current!;
-    const faces = [front.current!, back.current!];
+    if (!lazy || !card.current) return;
+    const observer = new IntersectionObserver(([entry]) => setInView(entry.isIntersecting));
+    observer.observe(card.current);
+    return () => observer.disconnect();
+  }, [lazy]);
+  useEffect(() => {
+    const layer = artwork.current;
+    if (!layer) return;
+    const faces = [front.current, back.current];
     const redraw = () => {
       const source = layer.getNativeCanvasElement();
+      const canvas = flat.current;
+      const sourceStrip = printStrip(source.width);
+      if (canvas && sourceStrip.width && source.height) {
+        canvas.getContext("2d")?.drawImage(source, sourceStrip.x, 0, sourceStrip.width, source.height,
+          0, 0, canvas.width, canvas.height);
+        onFlatArtwork?.(canvas);
+      }
       faces.forEach((canvas, face) => {
-        const context = canvas.getContext("2d");
+        const context = canvas?.getContext("2d");
         if (context) drawCupFace(source, context, face, width, height);
       });
     };
     layer.on("draw.thumbnail", redraw);
     redraw();
     return () => { layer.off("draw.thumbnail", redraw); };
-  }, [width, height]);
+  }, [width, height, showFlat, flatOnly, inView, onFlatArtwork]);
 
-  return <span className="template-art" aria-hidden="true">
-    <span className="template-face"><span className="template-cup"><canvas ref={front} width={width} height={height} /></span><span>Frente</span></span>
-    <span className="template-face"><span className="template-cup"><canvas ref={back} width={width} height={height} /></span><span>Dorso</span></span>
-    <span hidden><Stage width={360} height={280} scaleX={.5} scaleY={.5} listening={false}>
+  return <>
+    {(showFlat || flatOnly) && <canvas ref={flat} className={flatOnly ? undefined : "reference-reconstruction"} width={strip.width} height={stageHeight}
+      role="img" aria-label={flatOnly ? "Plantilla plana del diseño" : "Estampa reconstruida sobre la plantilla plana"} />}
+    <span ref={card} className={flatOnly ? undefined : "template-art"} aria-hidden={showFlat ? undefined : true}
+      role={showFlat ? "img" : undefined} aria-label={showFlat ? "Propuesta para el frente y el dorso del vaso" : undefined}>
+    {!flatOnly && <><span className="template-face"><span className="template-cup" style={{ aspectRatio: width / height }}>
+      {inView && <canvas ref={front} width={width} height={height} />}
+    </span><span>Frente</span></span>
+    <span className="template-face"><span className="template-cup" style={{ aspectRatio: width / height }}>
+      {inView && <canvas ref={back} width={width} height={height} />}
+    </span><span>Dorso</span></span></>}
+    {inView && <span hidden><Stage width={stageWidth} height={stageHeight} scaleX={stageWidth/720} scaleY={stageWidth/720} listening={false}>
       <Layer ref={artwork} listening={false}><Rect width={720} height={560} fill={draft.cupColor} />
         {orderedPieces(draft, !!logoUrl).map(id => <ArtworkPiece key={id} id={id} draft={draft} images={images} logoUrl={logoUrl} />)}
       </Layer>
-    </Stage></span>
-  </span>;
+    </Stage></span>}
+    </span>
+  </>;
 }
 
-export function DesignCanvas({ draft, logoUrl, selected, inspectorRef, geometryRef, images, onPieceFinish, onSelectDetail, onInteractionStart, onInteractionEnd, onPreviewChange }: CanvasProps) {
+export function ProductionArtwork({ draft, images, preloaded, stageRef }: Pick<ArtworkProps, "draft" | "images"> & {
+  preloaded: ReadonlyMap<string, HTMLImageElement>;
+  stageRef: RefObject<Konva.Stage | null>;
+}) {
+  const logoUrl = images.logo ?? Object.values(images)[0] ?? null;
+  return <PrintImages.Provider value={preloaded}>
+    <Stage ref={stageRef} width={productionPixels.width} height={productionPixels.height}
+      scaleX={productionPixels.width / 720} scaleY={productionPixels.height / 560} listening={false}>
+      <Layer listening={false}>
+        <Rect width={720} height={560} fill={draft.cupColor} />
+        {orderedPieces(draft, !!logoUrl).map(id => <ArtworkPiece key={id} id={id} draft={draft} images={images} logoUrl={logoUrl} />)}
+      </Layer>
+    </Stage>
+  </PrintImages.Provider>;
+}
+
+export const DesignCanvas = memo(function DesignCanvas({ draft, logoUrl, selected, inspectorRef, inspectorOpen, inspectorVisible, geometryRef, images, onPieceFinish, onSelectDetail, onInteractionStart, onInteractionEnd, onPreviewChange }: CanvasProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<{ id: string; x: number; y: number; width: number; height: number } | null>(null);
   const artworkRef = useRef<Konva.Layer>(null);
   const [canvasWidth, setCanvasWidth] = useState(720);
+  useLayoutEffect(() => {
+    const stage = artworkRef.current?.getStage();
+    if (!stage) return;
+    const pixelBudget = 780_000;
+    const density = Math.min(devicePixelRatio, Math.max(1, Math.sqrt(pixelBudget/(stage.width()*stage.height()))));
+    for (const layer of stage.getLayers()) {
+      const canvas = layer.getCanvas();
+      if (canvas.getPixelRatio() === density) continue;
+      canvas.setPixelRatio(density);
+      layer.batchDraw();
+    }
+  }, [canvasWidth]);
   useEffect(() => {
     if (!wrapRef.current) return;
     const observer = new ResizeObserver(([entry]) => {
@@ -218,8 +320,8 @@ export function DesignCanvas({ draft, logoUrl, selected, inspectorRef, geometryR
     const panel = inspectorRef.current;
     const wrap = wrapRef.current;
     const editor = panel?.closest(".editor-stage");
-    if (!panel || panel.dataset.open !== 'true') anchor.current = null;
-    if (!panel || !layer || !wrap || !(editor instanceof HTMLElement)) return;
+    if (!inspectorOpen) anchor.current = null;
+    if (!inspectorVisible || !panel || !layer || !wrap || !(editor instanceof HTMLElement)) return;
     const position = () => {
       if (panel.dataset.open === "true" && getComputedStyle(panel).position === "fixed") {
         panel.style.removeProperty("left");
@@ -279,7 +381,7 @@ export function DesignCanvas({ draft, logoUrl, selected, inspectorRef, geometryR
       layer.off("draw.inspector", position);
       editor.removeEventListener("scroll", position, true);
     };
-  });
+  }, [selected, inspectorRef, inspectorOpen, inspectorVisible]);
   useEffect(() => {
     const node = artworkRef.current?.getChildren().find(child => child.id() === selected);
     if (transformer.current?.nodes()[0] !== node) transformer.current?.nodes(node ? [node] : []);
@@ -289,15 +391,38 @@ export function DesignCanvas({ draft, logoUrl, selected, inspectorRef, geometryR
       const center = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
       const previous = node.getTransform().point(center);
       const angle = (patch.rotation ?? node.rotation()) * Math.PI / 180;
-      const size = patch.scale ?? node.scaleX();
+      const widthScale = patch.scale ?? node.scaleX();
+      const heightScale = patch.scale === undefined ? node.scaleY() : clampScale(node.scaleY() * widthScale / node.scaleX());
+      const scaledX = center.x * widthScale;
+      const scaledY = center.y * heightScale;
       return {
-        ...patch, x: previous.x - size * (center.x * Math.cos(angle) - center.y * Math.sin(angle)),
-        y: previous.y - size * (center.x * Math.sin(angle) + center.y * Math.cos(angle))
+        ...patch,
+        ...(patch.scale !== undefined && { scaleY: heightScale === widthScale ? undefined : heightScale }),
+        x: previous.x - (scaledX * Math.cos(angle) - scaledY * Math.sin(angle)),
+        y: previous.y - (scaledX * Math.sin(angle) + scaledY * Math.cos(angle))
       };
     } : null;
     transformer.current?.forceUpdate();
   }, [selected, draft, logoUrl, canvasWidth, geometryRef]);
-  const ids = orderedPieces(draft, !!logoUrl).filter(id => !id.startsWith("logo") || images[draft.pieces[id]?.asset ?? "logo"]);
+  const ids = useMemo(() => orderedPieces(draft, !!logoUrl).filter(id =>
+    !id.startsWith("logo") || images[draft.pieces[id]?.asset ?? "logo"]), [draft, logoUrl, images]);
+  const pieceEvents = useMemo<React.ComponentProps<typeof Group>>(() => ({
+    draggable: true,
+    onMouseEnter: e => setHover({ id: e.currentTarget.id(), ...e.currentTarget.getClientRect({ relativeTo: artworkRef.current! }) }),
+    onMouseLeave: () => setHover(null),
+    onClick: e => onSelectDetail(e.currentTarget.id()),
+    onTap: e => onSelectDetail(e.currentTarget.id()),
+    onDragStart: e => { onSelectDetail(e.currentTarget.id()); onInteractionStart(); },
+    onDragEnd: e => { onPieceFinish(e.currentTarget.id(), { x: e.target.x(), y: e.target.y() }); onInteractionEnd(); },
+    onTransformStart: onInteractionStart,
+    onTransformEnd: e => {
+      const node = e.currentTarget;
+      const scale = clampScale(node.scaleX()), scaleY = clampScale(node.scaleY());
+      onPieceFinish(node.id(), { x: node.x(), y: node.y(), scale,
+        scaleY: Math.abs(scaleY - scale) < .000001 ? undefined : scaleY, rotation: node.rotation() });
+      onInteractionEnd();
+    },
+  }), [onPieceFinish, onSelectDetail, onInteractionStart, onInteractionEnd]);
   const scale = canvasWidth / 720;
   useEffect(() => {
     const layer = artworkRef.current;
@@ -313,18 +438,7 @@ export function DesignCanvas({ draft, logoUrl, selected, inspectorRef, geometryR
         <Layer ref={artworkRef}>
           <Group onClick={() => onSelectDetail(null)} onTap={() => onSelectDetail(null)}><Rect width={720} height={560} fill={draft.cupColor} />
           </Group>
-          {ids.map(id => {
-            return <ArtworkPiece key={id} id={id} draft={draft} images={images} logoUrl={logoUrl} childrenProps={{
-              draggable: true,
-              onMouseEnter: e => setHover({ id, ...e.currentTarget.getClientRect({ relativeTo: artworkRef.current! }) }),
-              onMouseLeave: () => setHover(null),
-              onClick: () => onSelectDetail(id), onTap: () => onSelectDetail(id),
-              onDragStart: () => { onSelectDetail(id); onInteractionStart(); },
-              onDragEnd: e => { onPieceFinish(id, { x: e.target.x(), y: e.target.y() }); onInteractionEnd(); },
-              onTransformStart: onInteractionStart,
-              onTransformEnd: e => { const node = e.target; onPieceFinish(id, { x: node.x(), y: node.y(), scale: Math.min(6, Math.max(.1, node.scaleX())), rotation: node.rotation() }); onInteractionEnd(); }
-            }} />;
-          })}
+          {ids.map(id => <ArtworkPiece key={id} id={id} draft={draft} images={images} logoUrl={logoUrl} childrenProps={pieceEvents} />)}
         </Layer>
         <Layer listening={false}>
           {hover && hover.id !== selected && <Rect x={hover.x} y={hover.y} width={hover.width} height={hover.height}
@@ -337,14 +451,17 @@ export function DesignCanvas({ draft, logoUrl, selected, inspectorRef, geometryR
             <Line key={y} points={[720 * sideMargin, 560 * y, 720 * (1 - sideMargin), 560 * y]} stroke="rgba(255,255,255,.65)" dash={[10, 7]} strokeWidth={2} />)}
           <Line points={[360, 0, 360, 560]} stroke="rgba(255,255,255,.3)" dash={[5, 7]} />
         </Layer>
-        <Layer><Transformer ref={transformer} enabledAnchors={["top-left", "top-right", "bottom-left", "bottom-right"]}
+        <Layer><Transformer ref={transformer} enabledAnchors={resizeAnchors}
           flipEnabled={false} anchorSize={9} borderDash={[4, 3]}
           boundBoxFunc={(oldBox, newBox) => {
             const node = transformer.current?.nodes()[0];
-            const factor = node && oldBox.width ? node.scaleX() * newBox.width / oldBox.width : 1;
-            return factor < .1 || factor > 6 ? oldBox : newBox;
+            if (!node) return newBox;
+            const widthScale = oldBox.width ? node.scaleX() * newBox.width / oldBox.width : node.scaleX();
+            const heightScale = oldBox.height ? node.scaleY() * newBox.height / oldBox.height : node.scaleY();
+            const valid = (value:number) => value >= minPieceScale - .000001 && value <= maxPieceScale + .000001;
+            return valid(widthScale) && valid(heightScale) ? newBox : oldBox;
           }} /></Layer>
       </Stage>
     </div>
   );
-}
+});

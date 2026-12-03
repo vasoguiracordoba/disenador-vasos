@@ -1,0 +1,11 @@
+name: vaso-guira
+services:
+  r2:
+    build: ./docker/r2
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - r2-data:/data
+volumes:
+  r2-data:
