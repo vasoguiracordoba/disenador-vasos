@@ -35,7 +35,7 @@ function nextPieceOrder(draft: DesignDraft) {
   return Object.values(draft.pieces).reduce((top, piece) => Math.max(top, piece.order ?? 0), 0) + 1;
 }
 
-function readContactQuery(): Partial<Pick<DesignDraft, "customerName" | "customerPhone" | "customerPhoneCountry">> {
+function readContactQuery(): Partial<Pick<DesignDraft, "customerName" | "customerPhone" | "customerPhoneCountry" | "customerPhoneFromLink">> {
   const url = new URL(window.location.href);
   const name = formatName(url.searchParams.get("nombre") ?? "").slice(0, 100).trimEnd();
   const rawPhone = url.searchParams.get("telefono");
@@ -47,7 +47,12 @@ function readContactQuery(): Partial<Pick<DesignDraft, "customerName" | "custome
 
   const contact: ReturnType<typeof readContactQuery> = name ? { customerName: name } : {};
   const phone = queryContactPhoneFields(rawPhone ?? "");
-  return phone ? { ...contact, customerPhone: phone.number, customerPhoneCountry: phone.country } : contact;
+  return phone ? {
+    ...contact,
+    customerPhone: phone.number,
+    customerPhoneCountry: phone.country,
+    customerPhoneFromLink: Boolean(internationalContactPhone(phone.number, phone.country)),
+  } : contact;
 }
 
 function focusDesktopText(input: HTMLTextAreaElement | null) {
@@ -178,7 +183,12 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
     const savedDraft = teamEdit?.draft ? restoreDraftStartMode(teamEdit.draft) : parseStoredDraft(stored);
     untouchedDraft.current = stored === null ? JSON.stringify(savedDraft) : null;
     if (!isTeamEdit) contactPrefill.current ??= readContactQuery();
-    setDraft({ ...savedDraft, ...contactPrefill.current });
+    const initialDraft = { ...savedDraft, ...contactPrefill.current };
+    if (initialDraft.customerPhoneFromLink) {
+      const phone = contactPhoneFields(initialDraft.customerPhone, initialDraft.customerPhoneCountry);
+      initialDraft.customerPhoneFromLink = Boolean(internationalContactPhone(phone.number, phone.country));
+    }
+    setDraft(initialDraft);
     if (!teamEdit?.draft && (!stored || savedDraft.studentNamePlacementPrompted === false)) setStudentNameMode("start");
     setQuantityEntry(String(savedDraft.cupQuantity ?? minCupQuantity));
     setPast([]); setFuture([]);
@@ -304,6 +314,7 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
     if (sending || receipt || uploadingImage || !canConfirmDesign || !contactPhone || !privacyAccepted) return;
     const cupQuantity = Number(quantityEntry);
     const submission = { ...draft, names: orderNames.submitted, cupQuantity, customerPhone: contactPhone, customerPhoneCountry: phoneFields.country };
+    delete submission.customerPhoneFromLink;
     setSending(true); setSendError("");
     try {
       if (Object.values(draft.pieces).some(piece => piece.asset && !piece.hidden && !images[piece.asset])) {
@@ -409,6 +420,7 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
   const orderNames = hasNamePlacement ? orderNamesDraft(names, nameEntry) : orderNamesDraft([], "");
   const phoneFields = contactPhoneFields(draft.customerPhone, draft.customerPhoneCountry);
   const contactPhone = internationalContactPhone(phoneFields.number, phoneFields.country);
+  const invalidLinkedPhone = draft.customerPhoneFromLink === false && !contactPhone;
   const canConfirmDesign = !!contactPhone && isContactComplete({ ...draft, customerPhone: contactPhone }) &&
     isCupQuantity(Number(quantityEntry), orderNames.count) && !orderNames.invalid;
   const selectedDetail = draft.details.find((item) => item.id === selectedDetailId) ?? null;
@@ -698,14 +710,17 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
                   </div>
                 </section>}
                 <label className="field"><span>Tu nombre</span><input name="customerName" autoComplete="name" value={draft.customerName} placeholder="Ej.: Lucía Pérez" onChange={e => update("customerName", e.target.value)} /></label>
-                <fieldset className="order-phone">
+                <fieldset className="order-phone" disabled={draft.customerPhoneFromLink}
+                  aria-describedby={draft.customerPhoneFromLink || invalidLinkedPhone ? "order-phone-from-link" : undefined}>
                   <legend>WhatsApp</legend>
                   <PhoneCountryPicker country={phoneFields.country} onSelect={country => {
                     if (country !== phoneFields.country) commit({ ...draft, customerPhoneCountry: country, customerPhone: phoneFields.number });
                   }} />
                   <label className="field order-phone-number"><span>Número con código de área</span>
                     <input name="customerPhone" autoComplete="tel-national" type="tel" maxLength={30} value={phoneFields.number}
-                      placeholder={phoneFields.country === defaultPhoneCountry ? "Ej.: 9 351 555 0123" : undefined} aria-describedby={phoneFields.country === defaultPhoneCountry ? "order-phone-help" : undefined}
+                      aria-invalid={invalidLinkedPhone || undefined}
+                      aria-describedby={invalidLinkedPhone ? "order-phone-from-link" : undefined}
+                      placeholder={phoneFields.country === defaultPhoneCountry ? "Ej.: 9 351 555 0123" : undefined}
                       onChange={e => update("customerPhone", e.target.value)}
                       onPaste={e => {
                         const value = e.clipboardData.getData("text").trim();
@@ -716,6 +731,15 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
                         commit({ ...draft, customerPhoneCountry: pasted.country, customerPhone: pasted.number });
                       }} />
                   </label>
+                  {invalidLinkedPhone ? <div id="order-phone-from-link" className="warning-notice order-phone-warning" role="alert">
+                    <PieceIcon name="Advertencia" />
+                    <div>
+                      <strong>El número de WhatsApp del enlace no es válido</strong>
+                      <p>Revisá el país y corregí el número con código de área para confirmar el diseño.</p>
+                    </div>
+                  </div> : draft.customerPhoneFromLink && <p id="order-phone-from-link" className="order-phone-from-link">
+                    <PieceIcon name="Bloqueado" />WhatsApp completado desde el enlace.
+                  </p>}
                 </fieldset>
                 <OrderQuantity value={quantityEntry} onChange={setQuantityEntry} disabled={sending} nameCount={orderNames.count} />
                 <OrderNames model={orderNames} entry={nameEntry} onEntryChange={setNameEntry}
@@ -736,7 +760,8 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
                   <button type="button" className="button order-dialog-back" onClick={() => namesDialog.current?.close()}>
                     <PieceIcon name="Volver" />Volver al diseño
                   </button>
-                  <button type="button" className="button button-primary" disabled={uploadingImage || !canConfirmDesign || !privacyAccepted} onClick={submitDesign}>Confirmar diseño</button>
+                  <button type="button" className="button button-primary" disabled={uploadingImage || !canConfirmDesign || !privacyAccepted}
+                    aria-describedby={invalidLinkedPhone ? "order-phone-from-link" : undefined} onClick={submitDesign}>Confirmar diseño</button>
                 </div>
               </>}
             </dialog>

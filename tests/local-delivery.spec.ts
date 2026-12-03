@@ -15,19 +15,28 @@ import {orderEditKey} from "../src/lib/order-edit-session";
 test.use({trace:"off"});
 const googleAdminState=process.env.PLAYWRIGHT_GOOGLE_ADMIN_STATE;
 
-test("precarga nombre y WhatsApp desde el enlace y conserva las correcciones", async ({page}) => {
+test("bloquea el WhatsApp del enlace y conserva las correcciones del nombre", async ({page}) => {
   await page.goto("/disenar?nombre=luc%C3%ADa%20%20P%C3%89REZ&telefono=%2B56961234567&origen=invitacion");
   const prepare = page.getByRole("button", {name:"Preparar diseño", exact:true});
   await prepare.click();
   const order = page.getByRole("dialog", {name:"Preparar diseño"});
   await expect(order.getByLabel("Tu nombre")).toHaveValue("Lucía Pérez");
-  await expect(order.getByRole("button", {name:/País del WhatsApp: Chile/})).toBeVisible();
-  await expect(order.getByLabel("Número con código de área")).toHaveValue("961234567");
+  const country = order.getByRole("button", {name:/País del WhatsApp: Chile/});
+  const phone = order.getByLabel("Número con código de área");
+  await expect(country).toBeDisabled();
+  await expect(phone).toHaveValue("961234567");
+  await expect(phone).toBeDisabled();
+  await expect(order.getByText("WhatsApp completado desde el enlace.")).toBeVisible();
+  await order.getByRole("checkbox", {name:"Acepto la política de privacidad"}).check();
+  await expect(order.getByRole("button", {name:"Confirmar diseño"})).toBeEnabled();
   await expect(page).toHaveURL("/disenar?origen=invitacion");
   await order.getByLabel("Tu nombre").fill("LUCÍA DÍAZ");
+  await page.setViewportSize({width:360,height:760});
   await page.reload();
   await prepare.click();
   await expect(order.getByLabel("Tu nombre")).toHaveValue("LUCÍA DÍAZ");
+  await expect(country).toBeDisabled();
+  await expect(phone).toBeDisabled();
 });
 
 test("permite ingresar a mano los datos omitidos en el enlace", async ({page}) => {
@@ -36,6 +45,7 @@ test("permite ingresar a mano los datos omitidos en el enlace", async ({page}) =
   const order = page.getByRole("dialog", {name:"Preparar diseño"});
   await expect(order.getByLabel("Tu nombre")).toHaveValue("Ana");
   const phone = order.getByLabel("Número con código de área");
+  await expect(order.getByRole("button", {name:/País del WhatsApp: Argentina/})).toBeEnabled();
   await expect(phone).toHaveValue("");
   await phone.fill("9 351 555 0123");
   const confirm = order.getByRole("button", {name:"Confirmar diseño"});
@@ -58,14 +68,34 @@ test("permite ingresar a mano los datos omitidos en el enlace", async ({page}) =
   await expect(confirm).toBeDisabled();
 });
 
-test("reconoce el prefijo 93 sin signo en el teléfono del enlace", async ({page}) => {
+test("permite corregir el país y el número inválido del enlace", async ({page}) => {
   await page.goto("/disenar?nombre=Lucas&telefono=933515550123");
   await page.getByRole("button", {name:"Preparar diseño", exact:true}).click();
   const order = page.getByRole("dialog", {name:"Preparar diseño"});
-  await expect(order.getByRole("button", {name:"País del WhatsApp: Afganistán (+93)"})).toBeVisible();
-  await expect(order.getByLabel("Número con código de área")).toHaveValue("3515550123");
+  const country = order.getByRole("button", {name:"País del WhatsApp: Afganistán (+93)"});
+  await expect(country).toBeEnabled();
+  const phone = order.getByLabel("Número con código de área");
+  await expect(phone).toHaveValue("3515550123");
+  await expect(phone).toBeEditable();
+  await expect(phone).toHaveAttribute("aria-invalid", "true");
+  const alert = order.getByRole("alert");
+  await expect(alert).toContainText("El número de WhatsApp del enlace no es válido");
+  await expect(alert).toContainText("Revisá el país y corregí el número");
+  await page.setViewportSize({width:360,height:760});
+  await expect(alert).toBeVisible();
+  expect(await order.evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth)).toBe(true);
   await order.getByRole("checkbox", {name:"Acepto la política de privacidad"}).check();
-  await expect(order.getByRole("button", {name:"Confirmar diseño"})).toBeDisabled();
+  const confirm = order.getByRole("button", {name:"Confirmar diseño"});
+  await expect(confirm).toBeDisabled();
+  await expect(confirm).toHaveAccessibleDescription(/El número de WhatsApp del enlace no es válido/);
+  await country.click();
+  await order.getByRole("searchbox", {name:"Buscar país"}).fill("Argentina");
+  await order.getByRole("button", {name:"Argentina +54"}).click();
+  await phone.fill("93515550123");
+  await expect(alert).toHaveCount(0);
+  await expect(phone).toBeEditable();
+  await expect(order.getByRole("button", {name:"País del WhatsApp: Argentina (+54)"})).toBeEnabled();
+  await expect(confirm).toBeEnabled();
 });
 
 test("recupera las capas extraídas de un borrador existente", async ({page}) => {

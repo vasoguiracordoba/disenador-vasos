@@ -60,6 +60,12 @@ body { font-family: "Segoe UI Variable", "Segoe UI", sans-serif; }
 .order-country-field {grid-area:country;}
 .order-phone-number {grid-area:number;}
 .order-phone > p {grid-area:help;margin:2px 0 0;}
+.order-phone-warning {grid-area:help;margin-top:4px;}
+.names-dialog .order-phone-warning p {margin:4px 0 0;color:inherit;font-size:inherit;}
+.order-phone-from-link {display:flex;align-items:center;gap:6px;color:var(--muted);font-size:14px;}
+.order-phone-from-link svg {flex:none;width:16px;height:16px;}
+.order-phone:disabled :is(.order-country-trigger,.order-phone-number input) {background:var(--surface);color:var(--ink);opacity:1;}
+.order-phone:disabled .order-country-trigger svg {visibility:hidden;}
 .order-country-trigger,.order-country-panel input {
   width:100%;min-height:44px;padding:8px 10px;border:1px solid var(--line);
   border-radius:var(--radius);background:var(--white);color:var(--ink);

@@ -87,13 +87,14 @@ export const designDraftSchema = z.object({
   sloganY: z.number().min(0).max(500), names: z.string().max(maxOrderNamesLength),
   customerName: z.string().max(100), customerPhone: z.string().max(30),
   customerPhoneCountry: z.string().regex(/^[A-Z]{2}$/).optional(),
+  customerPhoneFromLink: z.boolean().optional(),
   cupQuantity: z.number().int().min(minCupQuantity).max(maxCupQuantity).optional(),
   details: z.array(designDetailSchema).max(80),
   pieces:z.record(z.string(),pieceStyle).default({}),
 });
 export type DesignDraft = z.infer<typeof designDraftSchema>;
 export const publicArtworkSchema = designDraftSchema.omit({
-  names: true, customerName: true, customerPhone: true, customerPhoneCountry: true,
+  names: true, customerName: true, customerPhone: true, customerPhoneCountry: true, customerPhoneFromLink: true,
   initialTemplate: true, templateApplied: true, cupQuantity: true, studentNamePlacementPrompted: true,
 }).extend({ pieces: z.record(z.string(), pieceStyle.omit({ label: true, asset: true, originalAsset: true })).default({}) });
 export type PublicArtwork = z.infer<typeof publicArtworkSchema>;
