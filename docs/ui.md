@@ -14,7 +14,7 @@ La interfaz usa español rioplatense, con voseo y términos consistentes. Usá *
 
 ## Prioridad, estados y avisos
 
-El pie de la portada agrupa la marca e Instagram en una primera franja. Una línea separa el copyright, la política de privacidad y el crédito de GEC. En pantallas angostas, los grupos se apilan. Instagram y GEC abren en otra pestaña.
+El pie de la portada agrupa la marca e Instagram en una primera franja. Una línea separa el copyright, la política de privacidad y el crédito de GEC. En pantallas angostas, Instagram ocupa todo el ancho útil y el crédito reserva espacio lateral para WhatsApp. Instagram y GEC abren en otra pestaña.
 
 El acceso de consultas por WhatsApp aparece solo en la portada, fijo abajo a la derecha. El enlace abre el chat del equipo en otra pestaña y el pie reserva espacio para que sus enlaces sigan accesibles.
 
