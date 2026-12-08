@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useEffect, useId, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { DRAFT_STORAGE_KEY } from "@/lib/design";
 import { writeDraftImages } from "@/lib/image-processing/draft-images";
 import { PieceIcon } from "./designer/piece-icon";
@@ -12,8 +12,18 @@ const ReferenceDesignUpload = dynamic(() => import("./reference-design-upload").
 });
 type StartMode = "manual" | "reference";
 
-export function DesignStart({ label, className }: { label: string; className: string }) {
+const LinkedStart = createContext<(() => void) | null>(null);
+
+export function LinkedDesignStart({ landing, editor }: { landing: ReactNode; editor: ReactNode }) {
+  const [entered, setEntered] = useState(false);
+  if (entered) return editor;
+  return <LinkedStart.Provider value={() => setEntered(true)}>{landing}</LinkedStart.Provider>;
+}
+
+export function DesignStart({ label, className, primary = false }: { label: string; className: string; primary?: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const enterLinkedEditor = useContext(LinkedStart);
+  const autoOpen = primary && Boolean(enterLinkedEditor);
   const titleId = useId();
   const [reference, setReference] = useState(false);
   const [pendingMode, setPendingMode] = useState<StartMode>();
@@ -23,9 +33,16 @@ export function DesignStart({ label, className }: { label: string; className: st
   const busy = reconstructing || discarding;
 
   useEffect(() => { void resumeSubmittedDraftCleanup().catch(() => undefined); }, []);
+  useEffect(() => {
+    if (autoOpen && !dialog.current?.open) dialog.current?.showModal();
+  }, [autoOpen]);
 
   function openSavedDesign() {
     dialog.current?.close();
+    if (enterLinkedEditor) {
+      enterLinkedEditor();
+      return;
+    }
     // The editor must load the just-saved draft and its assets instead of resuming a cached workspace.
     // eslint-disable-next-line @next/next/no-location-assign-relative-destination
     window.location.assign("/disenar");

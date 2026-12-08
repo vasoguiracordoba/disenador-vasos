@@ -1,4 +1,6 @@
 import {modelVector,vectorIds} from "./model-vectors";
+import {catalogEdition, catalogOutline} from "./egresados-catalog";
+import {freeTextFont} from "./artwork-fonts";
 import { z } from "zod";
 import { isInternationalContactPhone } from "./contact-phone";
 
@@ -50,6 +52,7 @@ const pieceStyle = z.object({
   align:z.enum(["left","center","right"]).optional(), order:z.number().optional(),
   hidden:z.boolean().optional(), text:z.string().max(80).optional(),
   textWidth:z.number().min(1).max(720).optional(), textSize:z.number().min(1).max(560).optional(),
+  textHeight:z.number().min(1).max(560).optional(), fontStretch:z.number().positive().max(4).optional(),
   imageSize:z.number().positive().max(720).optional(),
   alphaHit:z.boolean().optional(),
 });
@@ -74,7 +77,7 @@ export const designDraftSchema = z.object({
   }).optional(),
   additionalColors:z.array(z.string().regex(/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i)).default([]),
   paletteLinks:z.record(z.string(),z.number().int().nonnegative()).optional(),
-  edition:z.literal([1, 2, 3, 4]).optional(),
+  edition:z.literal([1, 2, 3, 4, 5]).optional(),
   startMode:z.enum(["manual", "reference"]).optional(),
   studentNamePlacementPrompted:z.boolean().optional(),
   templateApplied:z.boolean().optional(),
@@ -104,6 +107,7 @@ export function designPalette(draft:DesignDraft) {
 }
 
 export function artworkInk(draft: DesignDraft, slot: number) {
+  if (draft.edition === catalogEdition) return designPalette(draft)[draft.paletteLinks?.[slot] ?? slot];
   const color = designPalette(draft)[slot];
   if (!draft.edition || draft.edition === 1 || slot === 0 || slot > 3 || color !== draft.cupColor) return color;
   const [r, g, b] = [1, 3, 5].map(offset => parseInt(color.slice(offset, offset + 2), 16));
@@ -116,6 +120,8 @@ export function artworkInk(draft: DesignDraft, slot: number) {
 export function withPalette(draft:DesignDraft, colors:string[]):DesignDraft {
   colors=colors.map((color,i)=>colors[draft.paletteLinks?.[i] ?? i] ?? color);
   const previous=designPalette(draft);
+  const previousOutline = draft.edition === catalogEdition ? catalogOutline(previous) : undefined;
+  const nextOutline = previousOutline ? catalogOutline(colors) : undefined;
   function replace(color:string) {
     const slot=previous.findIndex(value=>value.toLowerCase()===color.toLowerCase());
     return colors[slot] ?? color;
@@ -123,7 +129,8 @@ export function withPalette(draft:DesignDraft, colors:string[]):DesignDraft {
   const [cupColor,secondaryColor,printColor,extraColor,...additionalColors]=colors;
   const pieces=Object.fromEntries(Object.entries(draft.pieces).map(([id,style])=>[id,{...style,
     color:style.paletteIndex!==undefined ? colors[style.paletteIndex] : style.color && replace(style.color),
-    border:style.border && replace(style.border),shadow:style.shadow && replace(style.shadow),
+    border:style.border === previousOutline && style.border !== undefined && style.textHeight
+      ? nextOutline : style.border && replace(style.border),shadow:style.shadow && replace(style.shadow),
   }]));
   return {...draft,cupColor,secondaryColor,printColor,extraColor,additionalColors,pieces,
     details:draft.details.map(detail=>({...detail,color:replace(detail.color)}))};
@@ -177,7 +184,9 @@ export function createDefaultDraft(date = new Date()): DesignDraft {
   const year = new Intl.DateTimeFormat("es-AR", {
     year: "2-digit", timeZone: "America/Argentina/Cordoba",
   }).format(date);
-  return { ...EMPTY_DRAFT, edition:1, details: [], promoYear: year, headline: `PROMO ${year}` };
+  return { ...EMPTY_DRAFT, edition:1, details: [], promoYear: year, headline: `PROMO ${year}`,
+    pieces: { headline: { font: "Impact" }, slogan: { font: freeTextFont },
+      studentName: { font: freeTextFont }, specialty: { font: freeTextFont } } };
 }
 
 export function restoreDraftStartMode(draft: DesignDraft): DesignDraft {
@@ -208,8 +217,17 @@ export function getNames(value: string): string[] {
   return value.split(/[\n,]/).map(formatName).filter(Boolean);
 }
 
+const orderNameMarker = /^(?:(?:\(\d+\)|\d+[.):\]–—-])\s*|[-*–—]\s+|[•▪◦‣]\s*)/u;
+
+export function parseOrderNameEntry(value: string) {
+  return value.split(/[\r\n\t,;]+/u)
+    .flatMap(part => orderNameMarker.test(part.trim()) ? part.split(/\s+(?=\(\d+\)|\d+[.):\]–—-])/u) : [part])
+    .map(part => formatName(part.trim().replace(orderNameMarker, "")))
+    .filter(Boolean);
+}
+
 export function orderNamesDraft(names: string[], entry: string) {
-  const pending = getNames(entry);
+  const pending = parseOrderNameEntry(entry);
   const submitted = [...names, ...pending].join("\n");
   const count = names.length + pending.length;
   return { names, pending, submitted, count, invalid: count > maxOrderNames || submitted.length > maxOrderNamesLength };

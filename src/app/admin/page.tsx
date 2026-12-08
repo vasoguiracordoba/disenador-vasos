@@ -10,6 +10,7 @@ import { PhoneCountryPicker } from "@/components/designer/phone-country-picker";
 import { OrderNames, OrderQuantity } from "@/components/designer/order-fields";
 import { ProductionAction } from "@/components/production-action";
 import { ProductionShare } from "@/components/production-share";
+import { productionComboLabels, type ProductionCombo } from "@/lib/production-combo";
 import { sendOrderPayload } from "@/lib/order-transfer-client";
 import cupFront from "../../../public/vaso-frente.png";
 import logo from "../../../public/logo-vasoguira.png";
@@ -42,7 +43,7 @@ type Order = { id: string; order_number: number; tracking_code: string; created_
 type Detail = Order & {
   activity_revision: string | null;
   design: DesignDraft; image_path: string; image_reference: string; deletion_pending: boolean;
-  cup_quantity: number; production_folder_id: string | null; production_file_id: string | null
+  cup_quantity: number; production_folder_id: string | null; production_file_id: string | null; production_combo: ProductionCombo | null;
 };
 type ArtworkLoad = { order: Detail; error: string } | { order: Detail; draft: DesignDraft; assets: Record<string, StoredImage>; flattened?: boolean };
 type DeleteOrder = Pick<Order, "id" | "order_number" | "updated_at">;
@@ -53,7 +54,7 @@ const detailTabs = [
 ] as const;
 type DetailTab = (typeof detailTabs)[number]["id"];
 const columns = "id,order_number,tracking_code,created_at,updated_at,customer_name,phone,status,unread_activity";
-const detailColumns = `${columns},activity_revision,design,image_path,image_reference,deletion_pending,cup_quantity,production_folder_id,production_file_id` as const;
+const detailColumns = `${columns},activity_revision,design,image_path,image_reference,deletion_pending,cup_quantity,production_folder_id,production_file_id,production_combo` as const;
 const pageSize = 10;
 const initialFilters = { search: "", status: "", activity: "", from: "", to: "" };
 type PageWindow = {
@@ -909,6 +910,9 @@ export default function AdminPage() {
                       <div><dt>Creado</dt><dd><time dateTime={detail.created_at}>{dateFormatter.format(new Date(detail.created_at))}</time></dd></div>
                       <div><dt>Última edición</dt><dd><time dateTime={detail.updated_at}>{dateFormatter.format(new Date(detail.updated_at))}</time></dd></div>
                     </dl>
+                    {isProtectedOrder(detail.status) && detail.production_file_id && <p className="orders-design-name">
+                      <strong>Combo de producción</strong> · {detail.production_combo ? productionComboLabels[detail.production_combo] : "Sin combo"}
+                    </p>}
                     <div className="orders-preview-stage" aria-busy={Boolean(hasStoredTemplate && !imageUrl && !previewFailed)}>
                       {imageUrl ? <Image src={imageUrl} alt="Plantilla plana del diseño" width={672} height={560} unoptimized onError={() => { setPreviewImage(null); setPreviewFailed(true); }} />
                         : hasStoredTemplate && !previewFailed ? <p role="status">Cargando plantilla…</p>
@@ -940,6 +944,12 @@ export default function AdminPage() {
                         <ProductionShare key={detail.id + detail.production_folder_id} db={db} id={detail.id}
                           disabled={busy || deleting} image={previewImage}
                           imagePending={Boolean(hasStoredTemplate && !imageUrl && !previewFailed)}
+                          savedCombo={detail.production_combo} canChooseCombo={detail.status === "en_produccion"}
+                          onSaved={combo => {
+                            setDetail(current => current?.id === detail.id ? { ...current, production_combo: combo } : current);
+                            updates.current?.postMessage(detail.id);
+                            setActionAlert({ kind: "success", message: "Selección registrada en el pedido." });
+                          }}
                           onCopied={() => setActionAlert({ kind: "success", message: "Mensaje del pedido copiado." })} />}
                     </div>
                   </div>

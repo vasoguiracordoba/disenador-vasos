@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { createDefaultDraft, getNames, hasStudentNamePlacement, isContactComplete, orderedPieces, parseStoredDraft, publicArtworkSchema } from "./design";
 import { contactPhoneFields, internationalContactPhone, queryContactPhoneFields } from "./contact-phone";
 import { composeReconstructedDraft } from "./reference-design";
+import { applyTemplate, templates } from "./templates";
+import { modelVector } from "./model-vectors";
 
 describe("design draft", () => {
   it("falls back safely when stored JSON is invalid", () => {
@@ -11,6 +13,26 @@ describe("design draft", () => {
   it("uses the new promo year at midnight in Córdoba", () => {
     expect(createDefaultDraft(new Date("2027-01-01T02:59:59Z")).headline).toBe("PROMO 26");
     expect(createDefaultDraft(new Date("2027-01-01T03:00:00Z")).headline).toBe("PROMO 27");
+  });
+
+  it("round-trips all 23 catalog models without changing historical geometry", () => {
+    const previous = parseStoredDraft(JSON.stringify({ ...createDefaultDraft(), edition: 4, templateApplied: true }));
+    expect(previous.edition).toBe(4);
+    expect(modelVector("base-1-0", 1, 0, previous.edition)?.label).not.toEqual(
+      modelVector("base-1-0", 1, 0, 5)?.label,
+    );
+    expect(templates).toHaveLength(23);
+    templates.forEach((_, index) => {
+      const draft = applyTemplate(createDefaultDraft(), index + 1);
+      expect(parseStoredDraft(JSON.stringify(draft))).toEqual(draft);
+      expect(publicArtworkSchema.parse(draft).edition).toBe(5);
+      expect(orderedPieces(draft, false)).toContain("studentName");
+    });
+    expect(modelVector("base-1-1", 1, 0, 5)?.slot).toBe(1);
+    expect(modelVector("base-1-1", 1, 1, 5)?.slot).toBe(4);
+    const nextPromo = { ...createDefaultDraft(), promoYear: "27" };
+    expect(applyTemplate(nextPromo, 12).pieces["slogan:template-year-1"].text).toBe("XXVII");
+    expect(applyTemplate(nextPromo, 13).pieces["slogan:template-year-2"].text).toBe("7");
   });
 
   it("renders only imported or explicitly placed pieces for a reference design", () => {

@@ -23,7 +23,7 @@ Konva renderiza y edita el diseño plano. Three.js muestra ese arte sobre el vas
 | `GET /api/admin/designs/[id]/image` | Leer PNG privado o paquete de capas con `?layers=1` | Bearer de administrador |
 | `DELETE /api/admin/designs/[id]` | Eliminación definitiva y reintentable | Bearer de administrador, estado y revisión |
 | `POST /api/admin/production/[id]` | Validar y publicar PDF en Drive | Bearer de administrador, pedido elegible y revisión |
-| `GET /api/admin/production/[id]/share` | Preparar texto de WhatsApp desde el registro de producción | Bearer de administrador, estado finalizado y exportación |
+| `GET/PATCH /api/admin/production/[id]/share` | Preparar el texto de WhatsApp y registrar el combo confirmado | Bearer de administrador y exportación. El registro del combo requiere En producción. |
 | `/api/admin/drive` y `/api/admin/drive/callback` | Conectar OAuth y seleccionar raíz | Flujo del equipo con validación de estado y PKCE |
 | `/flags/[code]`, `/emojis/[code]`, `/image-runtime/[file]` | Servir arte de catálogos y runtime permitido | Rutas de recursos locales |
 

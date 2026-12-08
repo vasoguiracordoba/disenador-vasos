@@ -3,13 +3,14 @@
 import { type RefObject, createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Text as MeasureText } from "konva/lib/shapes/Text";
 import type Konva from "konva";
-import { Group, Image as KonvaImage, Layer, Line, Path, Rect, Stage, Text, TextPath, Transformer } from "react-konva";
+import { Group, Image as KonvaImage, Layer, Line, Path, Rect, Shape, Stage, Text, TextPath, Transformer } from "react-konva";
 import { detailArt } from "@/lib/detail-catalog";
 import { emojiArtworkUrl } from "@/lib/emoji-artwork";
 import { modelVector } from "@/lib/model-vectors";
+import { catalogEdition, catalogText } from "@/lib/egresados-catalog";
 import { drawCupFace, foldMargin, outerHeight, printStrip, radius, sideMargin } from "@/lib/print-layout";
 import { imageSizeOnCanvas } from "@/lib/image-processing/types";
-import { additionalFonts, bundledFonts, loadCanvasFont } from "./designer-fonts";
+import { localCanvasFont, loadCanvasFont, readyCanvasFonts } from "./designer-fonts";
 import { artworkInk, defaultPieceFont, maxPieceScale, minPieceScale, orderedPieces, textKey, type PieceStyle, type DesignDetail, type DesignDraft } from "@/lib/design";
 import { productionPixels } from "@/lib/production-layout";
 
@@ -135,6 +136,68 @@ function ArtworkText({ content, width, size, font, bold, curve, align, fill, eff
     fontSize={size} fontFamily={font} fontStyle={fontStyle} />;
 }
 
+function CatalogLettering({ content, width, height, font, stretch, curve, align, fill, effects }: {
+  content: string; width: number; height: number; font: string; stretch: number; curve?: number;
+  align: "left" | "center" | "right"; fill: string; effects: InkEffects;
+}) {
+  return <Shape {...effects} width={width} height={height} fill={fill} lineJoin="round"
+    hitFunc={(context, shape) => {
+      context.beginPath();
+      context.rect(0, 0, width, height);
+      context.fillStrokeShape(shape);
+    }}
+    sceneFunc={context => {
+      const lines = content.split(/\r?\n/);
+      const lineHeight = height / lines.length;
+      const border = effects.strokeWidth || 0;
+      const family = font.includes(",") ? font : `"${font}"`;
+      const fontFamily = font === "Impact" ? `${family}, "Barlow Condensed", sans-serif` : `${family}, Georgia, serif`;
+      function draw(text: string, x: number, y: number, maxWidth: number, maxHeight: number, rotation = 0) {
+        if (!text.trim()) return;
+        context.save();
+        context.translate(x, y);
+        context.rotate(rotation);
+        context.scale(stretch, 1);
+        context.setAttr("textAlign", "center");
+        context.setAttr("textBaseline", "alphabetic");
+        context.setAttr("font", `200px ${fontFamily}`);
+        const metrics = context.measureText(text);
+        const size = Math.max(1, 200 * Math.min(
+          (maxWidth - border) / Math.max(1, metrics.width * stretch),
+          (maxHeight - border) / Math.max(1, metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent),
+        ));
+        context.setAttr("font", `${size}px ${fontFamily}`);
+        const fitted = context.measureText(text);
+        const baseline = (fitted.actualBoundingBoxAscent - fitted.actualBoundingBoxDescent) / 2;
+        const remaining = Math.max(0, (maxWidth - border) / stretch - fitted.width) / 2;
+        const offset = align === "left" ? -remaining : align === "right" ? remaining : 0;
+        if (effects.stroke && border) {
+          context.setAttr("lineJoin", "round");
+          context.setAttr("lineWidth", border);
+          context.setAttr("strokeStyle", effects.stroke);
+          context.strokeText(text, offset, baseline);
+        }
+        context.setAttr("fillStyle", fill);
+        context.fillText(text, offset, baseline);
+        context.restore();
+      }
+      lines.forEach((line, index) => {
+        const y = (index + .5) * lineHeight;
+        const glyphs = Array.from(line);
+        if (!curve || glyphs.length < 2) {
+          draw(line, width / 2, y, width, lineHeight);
+          return;
+        }
+        const step = width / glyphs.length;
+        glyphs.forEach((glyph, index) => {
+          const position = (index + .5) / glyphs.length - .5;
+          draw(glyph, (index + .5) * step, y + (4 * position ** 2 - .5) * curve, step * 1.05,
+            lineHeight * .8, Math.sign(curve) * position * .54);
+        });
+      });
+    }} />;
+}
+
 function DetailNode({ detail, thickness = 12, effects }: { detail: DesignDetail; thickness?: number; effects: InkEffects }) {
   if(detail.symbol.startsWith("flag:"))return <UploadedImage src={"/flags/"+detail.symbol.slice(5)} shadow={effects} size={detail.size*1.4}/>;
   if(detail.kind==="emoji")return <UploadedImage src={emojiArtworkUrl(detail.symbol)} shadow={effects} size={detail.size}
@@ -159,16 +222,16 @@ type ArtworkProps = Pick<CanvasProps, "draft" | "images" | "logoUrl">;
 function useCanvasFont(font:string|undefined){
   const printing = useContext(PrintImages) !== null;
   const [loaded,setLoaded]=useState<string>();
-  const load=font!==undefined&&(additionalFonts.has(font)||bundledFonts.includes(font));
+  const family = localCanvasFont(font);
   useEffect(()=>{
-    if(!font || !load || printing)return;
+    if(!family || printing)return;
     let active=true;
-    void loadCanvasFont(font).then(()=>{
-      if(active)setLoaded(font);
+    void loadCanvasFont(family).then(()=>{
+      if(active)setLoaded(family);
     });
     return ()=>{active=false;};
-  },[font,load,printing]);
-  return !printing&&load&&loaded!==font?undefined:font;
+  },[family,printing]);
+  return !printing&&family&&loaded!==family&&!readyCanvasFonts.has(family)?undefined:font;
 }
 
 const ArtworkPiece = memo(function ArtworkPiece({ id, draft, images, logoUrl, childrenProps }: ArtworkProps & { id: string; childrenProps?: React.ComponentProps<typeof Group> }) {
@@ -178,7 +241,7 @@ const ArtworkPiece = memo(function ArtworkPiece({ id, draft, images, logoUrl, ch
   if (style.hidden) return null;
   const vector = modelVector(id, draft.modelId, draft.additionalColors.length, draft.edition);
   const colorSlot = style.paletteIndex ?? vector?.slot ?? 2;
-  const vectorColor = style.color ?? artworkInk(draft, colorSlot);
+  const vectorColor = style.color ?? vector?.ink ?? artworkInk(draft, colorSlot);
   const detail = draft.details.find(d => d.id === id);
   const layout = {
     headline: [draft.headlineX, draft.headlineY, 280, draft.fontSize],
@@ -193,9 +256,19 @@ const ArtworkPiece = memo(function ArtworkPiece({ id, draft, images, logoUrl, ch
     stroke: style.border, strokeWidth: style.borderWidth ?? 0, fillAfterStrokeEnabled: true,
     shadowColor: style.shadow, shadowEnabled: !!style.shadow, shadowOpacity: (style.shadowOpacity ?? 65) / 100, shadowBlur: style.shadowBlur, shadowOffsetX: style.shadowOffset, shadowOffsetY: style.shadowY ?? style.shadowOffset
   };
+  const lettering = draft.edition === catalogEdition ? catalogText(draft.modelId, id) : undefined;
+  const stamp = lettering?.stamp && content === lettering.text && style.font === lettering.font
+    && style.align !== "left" && style.align !== "right"
+    && Boolean(style.vertical) === (lettering.layout === "vertical")
+    && (style.curve ?? 0) === (lettering.layout === "arc" ? lettering.box[3] * .22 : 0)
+    ? lettering.stamp : undefined;
   return <Group id={id} x={style.x ?? x} y={style.y ?? y} rotation={style.rotation ?? detail?.rotation ?? 0}
     scaleX={style.scale ?? 1} scaleY={style.scaleY ?? style.scale ?? 1} {...childrenProps}>
-    {key ? <ArtworkText effects={effects} content={displayed} width={width} size={size} curve={style.vertical ? undefined : style.curve}
+    {stamp ? <Path {...effects} data={stamp} fill={vectorColor} lineJoin="round" />
+      : key && style.textHeight ? <CatalogLettering effects={effects} content={displayed} width={width} height={style.textHeight}
+        font={font ?? "Arial"} stretch={style.fontStretch ?? 1} curve={style.vertical ? undefined : style.curve}
+        fill={vectorColor} align={style.align ?? "center"} />
+      : key ? <ArtworkText effects={effects} content={displayed} width={width} size={size} curve={style.vertical ? undefined : style.curve}
       align={style.align ?? "center"} fill={vectorColor}
       font={font ?? "Arial"}
       bold={key !== "headline" || !!draft.edition} />

@@ -1,0 +1,125 @@
+@font-face {
+  font-family: "Athletic";
+  src: url("/fonts/catalog/athletic.ttf");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Brighten";
+  src: url("/fonts/catalog/brighten.otf");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Clarendon";
+  src: url("/fonts/catalog/clarendon-regular.otf");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "College";
+  src: url("/fonts/catalog/college.ttf");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Collegiate Outline";
+  src: url("/fonts/catalog/collegiate-outline.ttf");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Collegiate";
+  src: url("/fonts/catalog/collegiate.ttf");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Joe College";
+  src: url("/fonts/catalog/joe-college-serif.ttf");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Mollie Rocky";
+  src: url("/fonts/catalog/mollie-rocky.ttf");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Old English";
+  src: url("/fonts/catalog/old-english-five.ttf");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "University";
+  src: url("/fonts/catalog/university.otf");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Great Vibes";
+  src: url("/fonts/catalog/great-vibes.ttf");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Permanent Marker";
+  src: url("/fonts/catalog/permanent-marker.ttf");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Graduate";
+  src: url("/fonts/catalog/graduate.ttf");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Impact";
+  src: url("/fonts/catalog/impact.ttf");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Arciform";
+  src: url("/fonts/catalog/arciform.otf");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Madrid";
+  src: url("/fonts/catalog/madrid.ttf");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Bungee";
+  src: url("/fonts/catalog/bungee.ttf");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Times New Roman";
+  src: url("/fonts/catalog/times-new-roman-bold.ttf");
+  font-weight: 400 700;
+  font-display: swap;
+}

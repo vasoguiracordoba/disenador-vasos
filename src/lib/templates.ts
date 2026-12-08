@@ -1,53 +1,50 @@
-import {textLabels, type DesignDraft, type PieceStyle} from "./design";
+import { catalogEdition, catalogOutline, catalogTextEntries, egresadosModels } from "./egresados-catalog";
+import { designPalette, textLabels, type DesignDraft, type PieceStyle } from "./design";
 
-export const templateEdition = 4;
+export const templateEdition = catalogEdition;
+export const templates = egresadosModels.map(({name}) => ({name}));
 
-function template(
-  name: string, titleY: number, size: number, nameY: number, backY: number,
-  caption: string, font = "Barlow Condensed", align: PieceStyle["align"] = "center",
-) {
-  return {name, titleY, size, nameY, backY, caption, font, align};
+function promoNumber(placement: string, year: string) {
+  if (placement === "2") return year.slice(0, -1);
+  if (placement === "6") return year.slice(-1);
+  if (placement !== "XXVI") return year;
+  let value = Number(year.slice(-2));
+  if (!value) return year;
+  let roman = "";
+  for (const [limit, letters] of [[90, "XC"], [50, "L"], [40, "XL"], [10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"]] as const) {
+    roman += letters.repeat(Math.floor(value / limit));
+    value %= limit;
+  }
+  return roman;
 }
 
-export const templates = [
-  template("Club clásico",63,82,396,331,"CLUB DE EGRESADOS"),
-  template("Tribuna",85,82,448,345,"VAMOS CON TODO", "Barlow Condensed", "left"),
-  template("Órbita",121,79,350,214,"OTRA VUELTA AL SOL","Playfair Display"),
-  template("Cartel",98,88,410,325,"EDICIÓN ESPECIAL","Barlow Condensed","right"),
-  template("Marea",83,86,415,245,"NOS LLEVA LA MAREA","Playfair Display"),
-  template("Destello",158,94,423,231,"BRILLAMOS JUNTOS"),
-  template("Pista",156,92,409,257,"VUELTA FINAL","Barlow Condensed","right"),
-  template("Pórtico",175,83,422,243,"ESTE ES NUESTRO AÑO","Playfair Display"),
-  template("Burbujas",105,84,442,175,"A NUESTRA MANERA","Barlow Condensed","left"),
-  template("Ruta",122,82,465,155,"SEGUIMOS ADELANTE","Barlow Condensed","right"),
-  template("Academia",147,82,372,230,"GENERACIÓN","Playfair Display"),
-  template("Cometa",115,86,375,275,"DEJAMOS HUELLA","Barlow Condensed","right"),
-  template("Cumbre",70,88,465,269,"HASTA LO MÁS ALTO"),
-  template("Órbita doble",86,88,365,169,"EN LA MISMA ÓRBITA","Playfair Display"),
-  template("Insignia",135,94,408,245,"NUESTRO EQUIPO"),
-  template("Tricolor",37,84,409,388,"NUESTROS COLORES"),
-  template("Primera división",123,98,394,213,"PRIMERA DIVISIÓN"),
-  template("Diamante",109,86,435,184,"VAMOS A BRILLAR","Playfair Display"),
-  template("Tinta",140,89,399,241,"HISTORIA EN TINTA","Courier Prime"),
-  template("Grada",95,88,460,177,"LA ÚLTIMA VUELTA","Barlow Condensed","left"),
-  template("Díptico",129,84,361,190,"DOS CARAS, UN CURSO","Courier Prime","left"),
-  template("Horizonte",100,82,410,410,"UN NUEVO HORIZONTE","Playfair Display"),
-  template("Gala",160,86,409,252,"NOCHE DE EGRESADOS","Playfair Display"),
-];
-
 export function applyTemplate(draft: DesignDraft, modelId: number): DesignDraft {
-  const template = templates[modelId - 1];
-  const pieces = Object.fromEntries(Object.entries(draft.pieces).filter(([id]) =>
-    !Object.hasOwn(textLabels, id) && !id.startsWith("slogan:template-") &&
+  const pieces: Record<string, PieceStyle> = Object.fromEntries(Object.entries(draft.pieces).filter(([id]) =>
+    !Object.hasOwn(textLabels, id) && !id.includes(":template-") &&
     !/^(base|accent)-/.test(id) && id !== "template-ornament"));
-  const headlineX = template.align === "left" ? 17 : template.align === "right" ? 57 : 37;
-  pieces.headline = {font: template.font};
-  pieces.studentName = {font: template.font, scale: 1.2, x: 60, y: template.nameY, hidden: draft.pieces.studentName?.hidden};
-  pieces.slogan = {font:"Barlow Condensed", scale:1.03, x:396, y:template.backY};
-  pieces.specialty = {font:template.font, scale:.722, x:453, y:template.backY + 68};
-  pieces["slogan:template-caption"] = {
-    text:template.caption, font:template.font, scale:.72, x:439, y:template.backY - 45,
+  pieces.slogan = { hidden: true };
+  pieces.specialty = { hidden: true };
+  const outline = catalogOutline(designPalette(draft));
+  const year = /^\d{2}(?:\d{2})?$/.test(draft.promoYear) ? draft.promoYear : "26";
+  let headline = "PROMO";
+  for (const [id, layer] of catalogTextEntries(modelId)) {
+    const [x, y, textWidth, textHeight] = layer.box;
+    const borderWidth = Math.max(layer.border, layer.strokeMin ?? 0);
+    pieces[id] = {
+      x, y, textWidth, textHeight, font: layer.font, fontStretch: layer.stretch,
+      label: layer.key === "year" ? "Número de promo" : layer.key === "promo" ? "Texto de promo" : undefined,
+      vertical: layer.layout === "vertical" || undefined,
+      curve: layer.layout === "arc" ? textHeight * .22 : undefined,
+      border: outline, borderWidth,
+      text: id === "headline" || id === "studentName" ? undefined
+        : layer.key === "year" ? promoNumber(layer.text, year) : layer.text,
+      hidden: id === "studentName" ? draft.pieces.studentName?.hidden : undefined,
+    };
+    if (id === "headline") headline = layer.text;
+  }
+  return {
+    ...draft, modelId, headline, edition: templateEdition, templateApplied: true,
+    paletteLinks: { ...draft.paletteLinks, 3: draft.paletteLinks?.[0] ?? 0 },
+    details: draft.details.filter(detail => detail.id !== "template-ornament"), pieces,
   };
-  return {...draft, modelId, edition:templateEdition, templateApplied:true, headlineX, headlineY:template.titleY,
-    fontSize:template.size, pieces, details:draft.details.filter(detail => detail.id !== "template-ornament")};
 }

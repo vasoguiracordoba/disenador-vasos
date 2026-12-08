@@ -34,7 +34,7 @@ export default function Home() {
             <h1>El vaso de<br /><span>tu curso.</span></h1>
             <p className="hero-lead">Combiná los colores de la promo, sumá los nombres y girá el vaso para ver cómo queda.</p>
             <div className="hero-actions">
-              <DesignStart className="button button-primary" label="Diseñar mi vaso" />
+              <DesignStart className="button button-primary" label="Diseñar mi vaso" primary />
               <a className="text-link" href="#como-funciona">Ver cómo funciona ↓</a>
             </div>
           </div>

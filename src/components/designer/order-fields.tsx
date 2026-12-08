@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
-import { getNames, isCupQuantity, maxCupQuantity, maxOrderNames, maxOrderNamesLength, minimumCupQuantity, type orderNamesDraft } from "@/lib/design";
+import { isCupQuantity, maxCupQuantity, maxOrderNames, maxOrderNamesLength, minimumCupQuantity, parseOrderNameEntry, type orderNamesDraft } from "@/lib/design";
 import { PieceIcon } from "./piece-icon";
 
 export function OrderQuantity({ value, onChange, disabled, nameCount }: {
@@ -36,7 +36,9 @@ export function OrderNames({ model, entry, onEntryChange, onChange, disabled, un
   initiallyOpen?: boolean;
 }) {
   const helpId = useId();
+  const entryId = useId();
   const [open, setOpen] = useState(initiallyOpen);
+  const [bulk, setBulk] = useState(false);
   const [overLimit, setOverLimit] = useState(false);
   const { names, pending, invalid } = model;
 
@@ -65,20 +67,31 @@ export function OrderNames({ model, entry, onEntryChange, onChange, disabled, un
 
   return <details className="order-names" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary><span>Nombres para los vasos <small>Opcional</small></span>{names.length > 0 && <span>{names.length}</span>}</summary>
-    <p id={helpId}>Agregá de a uno o pegá una lista separada por líneas o comas.</p>
-    <div className="order-name-entry">
-      <input aria-label="Nombre para el vaso" aria-describedby={helpId} placeholder="Ej.: Valentina"
+    <div className="order-names-entry-heading">
+      <label htmlFor={entryId}>{bulk ? "Lista de nombres" : "Nombre para el vaso"}</label>
+      <button className="order-names-mode" type="button" disabled={disabled} onClick={() => {
+        if (bulk) onEntryChange(pending.join(", "));
+        setBulk(!bulk);
+      }}>
+        <PieceIcon name={bulk ? "Editar" : "Documento"} />{bulk ? "Cargar de a uno" : "Pegar lista"}
+      </button>
+    </div>
+    <p id={helpId}>{bulk ? "Pegá nombres por línea o separados por comas, punto y coma o tabulaciones. Podés incluir números o viñetas." : "Escribí un nombre o elegí Pegar lista para cargar varios juntos."}</p>
+    <div className={`order-name-entry${bulk ? " order-name-entry-bulk" : ""}`}>
+      {bulk ? <textarea id={entryId} aria-describedby={helpId} rows={4} placeholder={"1. Valentina Ríos\n2. Mateo Luna\n3. Sofía Pérez"}
+        value={entry} disabled={disabled} onChange={event => { setOverLimit(false); onEntryChange(event.target.value); }} /> :
+      <input id={entryId} aria-describedby={helpId} placeholder="Ej.: Valentina"
         value={entry} maxLength={maxOrderNamesLength} disabled={disabled}
         onChange={event => { setOverLimit(false); onEntryChange(event.target.value); }}
         onKeyDown={event => {
           if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); add(pending); }
         }}
         onPaste={event => {
-          const pasted = getNames(event.clipboardData.getData("text"));
+          const pasted = parseOrderNameEntry(event.clipboardData.getData("text"));
           if (pasted.length > 1) { event.preventDefault(); add([...pending, ...pasted]); }
-        }} />
+        }} />}
       <button type="button" disabled={disabled || !pending.length || invalid} onClick={() => add(pending)}>
-        <PieceIcon name="Agregar" />Agregar
+        <PieceIcon name="Agregar" />{bulk ? "Agregar nombres" : "Agregar"}
       </button>
     </div>
     {(overLimit || invalid) && <p className="order-names-error" role="alert">{namesLimitMessage}</p>}

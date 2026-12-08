@@ -4,10 +4,11 @@ import type { ReferenceLayerPlan } from "./reference-layer-plan";
 import { createPieceId, designDraftSchema, maxPieceScale, minPieceScale } from "./design";
 import { sideMargin } from "./print-layout";
 import type { StoredImage } from "./image-processing/draft-images";
+import { referenceFonts } from "./artwork-fonts";
+import { loadCanvasFont } from "@/components/designer/designer-fonts";
 
 const leftEdge = 720 * sideMargin;
 const printWidth = 720 - leftEdge * 2;
-const fonts = { bold: "Arial", condensed: "Barlow Condensed", serif: "Georgia" };
 
 export function referencePng(canvas: HTMLCanvasElement) {
   return new Promise<Blob>((resolve, reject) =>
@@ -44,9 +45,8 @@ export async function composeEditableReconstruction(canvas: HTMLCanvasElement, p
   const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
   const { layers: { baseColor, detailed, texts, objects }, background } = await runSeparation(pixels, plan, signal);
   if (!objects.length && !texts.length) return;
-  if (texts.some(text => text.font === "condensed")) {
-    await document.fonts.load('bold 100px "Barlow Condensed"').catch(() => {});
-  }
+  const fonts = new Set(texts.map(text => referenceFonts[text.font]));
+  await Promise.all([...fonts].map(loadCanvasFont));
   signal.throwIfAborted();
   const shapes = objects.map(object=>solidReferenceShape(object.pixels));
   const palette = [...texts.map(text => text.color), ...shapes.flatMap(shape=>shape ? [shape.color] : [])];
@@ -82,7 +82,7 @@ export async function composeEditableReconstruction(canvas: HTMLCanvasElement, p
     const { left, top, right, bottom } = text.bounds;
     const width = (right-left)*scale;
     const height = (bottom-top)*scale;
-    const font = fonts[text.font];
+    const font = referenceFonts[text.font];
     context.font = `bold 100px "${font}"`;
     const metrics = context.measureText(text.text);
     const curve = Math.max(-100, Math.min(100, text.curve*scale));

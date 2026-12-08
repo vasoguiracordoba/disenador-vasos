@@ -12,7 +12,8 @@ import { PieceIcon } from "./piece-icon";
 import { PieceAdjustment } from "./piece-adjustment";
 import { PhoneCountryPicker } from "./phone-country-picker";
 import { OrderNames, OrderQuantity } from "./order-fields";
-import { additionalFonts, bundledFonts, loadCanvasFont } from "./designer-fonts";
+import { loadArtworkFonts, loadCanvasFont } from "./designer-fonts";
+import { artworkFonts, freeTextFont } from "@/lib/artwork-fonts";
 import { useImageAssets, type EditableImage } from "./use-image-assets";
 import { runImageJob } from "@/lib/image-processing/client";
 import { checkDimensions, validateUpload } from "@/lib/image-processing/validation";
@@ -29,7 +30,6 @@ import { ReplaceReference } from "./replace-reference";
 import { OrderReceipt, OrderSending } from "./order-receipt";
 import { artworkInk, createPieceId, defaultPieceFont, designPalette, removePaletteColor, withPalette, orderedPieces, textKey, textLabels, type PieceStyle, createDetail, EMPTY_DRAFT, DRAFT_STORAGE_KEY, type DesignDraft, type DetailKind, formatName, getNames, hasStudentNamePlacement, isContactComplete, isCupQuantity, minCupQuantity, orderNamesDraft, maxPieceScale, minPieceScale, parseStoredDraft, restoreDraftStartMode } from "@/lib/design";
 
-const designFonts = [...bundledFonts, ...additionalFonts, "Impact, Arial Black", "Arial", "Georgia", "Verdana", "Courier New"];
 
 function nextPieceOrder(draft: DesignDraft) {
   return Object.values(draft.pieces).reduce((top, piece) => Math.max(top, piece.order ?? 0), 0) + 1;
@@ -63,7 +63,7 @@ function focusDesktopText(input: HTMLTextAreaElement | null) {
 async function loadCanvas() {
   const [module] = await Promise.all([
     import("./design-canvas"),
-    Promise.all(bundledFonts.map(loadCanvasFont)),
+    Promise.all(["Impact", freeTextFont].map(loadCanvasFont)),
   ]);
   return module;
 }
@@ -88,7 +88,7 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
   const [privacyAccepted, setPrivacyAccepted] = useState(false);
   const saveLabel = sending ? "Guardando…" : "Guardar cambios";
   const [sendError, setSendError] = useState("");
-  const [receipt, setReceipt] = useState<{ code: string; viewCode: string }>();
+  const [receipt, setReceipt] = useState<{ code: string; viewCode: string; image: string; names: string[]; quantity: number }>();
   const namesDialog = useRef<HTMLDialogElement>(null);
   const textDialog = useRef<HTMLDialogElement>(null);
   const studentNameDialog = useRef<HTMLDialogElement>(null);
@@ -118,7 +118,13 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
   const gallery = useMemo(() => showTemplates ? templates.slice(0, visibleModels).map((template, index) => {
     const model = index + 1;
     const applied = thumbnailDraft.edition === templateEdition && thumbnailDraft.modelId === model && !!thumbnailDraft.templateApplied;
-    return { template, model, composition: applied ? thumbnailDraft : applyTemplate(thumbnailDraft, model) };
+    if (applied) return { template, model, composition: thumbnailDraft };
+    const composition = applyTemplate(thumbnailDraft, model);
+    if (!hasStudentNamePlacement(thumbnailDraft)) {
+      composition.studentName = EMPTY_DRAFT.studentName;
+      composition.pieces.studentName = {...composition.pieces.studentName, hidden: false};
+    }
+    return { template, model, composition };
   }) : [], [thumbnailDraft, showTemplates, visibleModels]);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [selectedDetailId, setSelectedDetailId] = useState<string | null>(null);
@@ -228,13 +234,15 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
   }
   const palette = designPalette(draft);
   const usedInks = useMemo(() => {
-    const inks = new Set([galleryDraft.cupColor]);
+    const inks = new Set(galleryDraft.edition === templateEdition
+      ? designPalette(galleryDraft).filter((_, index) => galleryDraft.paletteLinks?.[index] === undefined)
+      : [galleryDraft.cupColor]);
     for (const id of orderedPieces(galleryDraft, !!logoUrl)) {
       const style = galleryDraft.pieces[id];
       const vector = modelVector(id, galleryDraft.modelId, galleryDraft.additionalColors.length, galleryDraft.edition);
       const detail = galleryDraft.details.find(d => d.id === id);
       if (vector || textKey(id) || style?.vectorPath || detail?.kind === "line" || detail?.kind === "laurel")
-        inks.add(style?.color ?? detail?.color ?? artworkInk(galleryDraft, style?.paletteIndex ?? vector?.slot ?? 2));
+        inks.add(style?.color ?? detail?.color ?? vector?.ink ?? artworkInk(galleryDraft, style?.paletteIndex ?? vector?.slot ?? 2));
       if (style?.border && style.borderWidth) inks.add(style.border);
       if (style?.shadow) inks.add(style.shadow);
     }
@@ -320,6 +328,7 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
       if (Object.values(draft.pieces).some(piece => piece.asset && !piece.hidden && !images[piece.asset])) {
         throw new Error("Volvé a cargar los logos de este borrador antes de enviarlo.");
       }
+      await loadArtworkFonts(submission);
       const image = preview.captureTemplate();
       if (!image) throw new Error("Esperá a que cargue la plantilla.");
       const fingerprint = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(submission)))), n => n.toString(16).padStart(2, "0")).join("");
@@ -335,7 +344,10 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
       if (!res.ok || typeof data?.code !== "string" || !data.code) {
         throw new Error(data?.message || "No pudimos confirmar el diseño. Volvé a intentar.");
       }
-      setReceipt({ code: data.code, viewCode: typeof data.viewCode === "string" && data.viewCode ? data.viewCode : data.code });
+      setReceipt({
+        code: data.code, viewCode: typeof data.viewCode === "string" && data.viewCode ? data.viewCode : data.code,
+        image, names: getNames(submission.names), quantity: cupQuantity,
+      });
       void discardSubmittedDraft(key).catch(() => undefined);
     } catch (error) { setSendError(error instanceof Error ? error.message : "Error de envío. Reintentá."); }
     finally { setSending(false); }
@@ -351,6 +363,7 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
     setSending(true);
     try {
       if (missingLogos.length) throw new Error("Reponé los logos originales antes de guardar la nueva muestra.");
+      await loadArtworkFonts(draft);
       const snapshot = preview.captureTemplate();
       if (!snapshot) throw new Error("Esperá a que cargue la plantilla.");
       await teamEdit.save(draft, snapshot, await encodeOrderLayers(draft, imageAssets));
@@ -507,7 +520,7 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
       ...previous, studentName: value,
       pieces: {
         ...draft.pieces, studentName: {
-          ...visibility, ...student, text: undefined, hidden: false,
+          font: freeTextFont, ...visibility, ...student, text: undefined, hidden: false,
           order: nextPieceOrder(draft),
         }
       },
@@ -521,7 +534,7 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
     const newId = "slogan:" + createPieceId();
     const offset = Object.values(draft.pieces).filter(piece => piece.text !== undefined).length % 8;
     update("pieces", { ...draft.pieces, [newId]: {
-      x: 180 + offset * 12, y: 160 + offset * 26, text: "Nuevo texto", order: nextPieceOrder(draft),
+      x: 180 + offset * 12, y: 160 + offset * 26, text: "Nuevo texto", font: freeTextFont, order: nextPieceOrder(draft),
     } });
     setDetailsOpen(false);
     selectPiece(newId); setMenu("Editar pieza");
@@ -656,12 +669,18 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
               </>}
               {menu === "Orientación" && <><label>Alineación <select value={piece.align ?? "center"} onChange={e => editPiece({ align: e.target.value as PieceStyle["align"] })}><option value="left">Izquierda</option><option value="center">Centro</option><option value="right">Derecha</option></select></label>{["Horizontal", "Vertical"].map((name, i) => <button key={name} aria-pressed={!!piece.vertical === !!i} onClick={() => editPiece({ vertical: !!i })}>{name}</button>)}</>}
               {menu === "Fuente" && <div className="piece-fonts" role="group" aria-label="Familia tipográfica">
-                {designFonts.map(font => <button key={font} aria-pressed={font === (piece.font ?? defaultPieceFont(key ?? "slogan", draft.edition))}
-                  style={{ fontFamily: font }} onClick={() => editPiece({ font })}>{font === "Impact, Arial Black" ? "Impact" : font}</button>)}
+                {artworkFonts.map(({family, label}) => {
+                  const selected = family === (piece.font ?? defaultPieceFont(key ?? "slogan", draft.edition));
+                  return <button type="button" key={family} aria-pressed={selected}
+                    onClick={() => { if (!selected) editPiece({ font: family, fontStretch: undefined }); }}>
+                    <span>{label}</span>
+                    <span aria-hidden="true" className="piece-font-sample" style={{ fontFamily: family }}>Tu texto</span>
+                  </button>;
+                })}
               </div>}
               {menu === "Capa" && <><button disabled={layers.at(-1) === id} onClick={() => moveLayer(1)}>Mover capa hacia arriba</button><button disabled={layers[0] === id} onClick={() => moveLayer(-1)}>Mover capa hacia abajo</button></>}
               {menu === "Color" && <>{hasInk && <>
-                <ColorChoice label="Relleno" value={piece.color ?? selectedDetail?.color ?? artworkInk(draft, piece.paletteIndex ?? vector?.slot ?? 2)} onChange={color => editPiece({ color, paletteIndex: undefined })} />
+                <ColorChoice label="Relleno" value={piece.color ?? selectedDetail?.color ?? vector?.ink ?? artworkInk(draft, piece.paletteIndex ?? vector?.slot ?? 2)} onChange={color => editPiece({ color, paletteIndex: undefined })} />
                 <hr className="piece-color-divider" />
                 <ColorChoice label="Borde" value={piece.border ?? "#000000"} onChange={border => editPiece({ border, borderWidth: piece.borderWidth || 1 })} />
                 <label>Grosor del borde <input type="range" min="0" max="50" value={piece.borderWidth ?? 0} onChange={e => editPiece({ border: piece.border ?? "#000000", borderWidth: +e.target.value })} /></label>
@@ -697,7 +716,7 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
             <dialog ref={namesDialog} className="names-dialog" aria-labelledby="names-title"
               closedby={sending || receipt ? "none" : "closerequest"}
               onCancel={event => { if (sending || receipt) event.preventDefault(); }}>
-              {receipt ? <OrderReceipt code={receipt.code} viewCode={receipt.viewCode} onFinish={finishDesign} /> : sending ? <OrderSending /> : <>
+              {receipt ? <OrderReceipt {...receipt} onFinish={finishDesign} /> : sending ? <OrderSending /> : <>
                 <h2 id="names-title">Preparar diseño</h2>
                 {!hasNamePlacement && <section className="warning-notice name-placement-warning" aria-label="Nombre del alumno sin ubicar">
                   <PieceIcon name="Advertencia" />

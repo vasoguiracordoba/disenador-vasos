@@ -4,11 +4,11 @@ import { createRef } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import type Konva from "konva";
-import { defaultPieceFont, orderedPieces, textKey, type DesignDraft } from "@/lib/design";
+import { orderedPieces, type DesignDraft } from "@/lib/design";
 import { emojiArtworkUrl } from "@/lib/emoji-artwork";
 import type { StoredImage } from "@/lib/image-processing/draft-images";
 import { maxProductionPdfBytes, productionPixels, productionPoints } from "@/lib/production-layout";
-import { additionalFonts, bundledFonts } from "./designer-fonts";
+import { loadArtworkFonts } from "./designer-fonts";
 
 async function encodePng(canvas: HTMLCanvasElement) {
   try {
@@ -46,12 +46,6 @@ export async function generateProductionPdf(draft: DesignDraft, assets: Record<s
       if (detail.symbol.startsWith("flag:")) usedSources.add("/flags/" + detail.symbol.slice(5));
       else if (detail.kind === "emoji") usedSources.add(emojiArtworkUrl(detail.symbol));
     }
-    const fonts = new Set(ids.flatMap(id => {
-      const key = textKey(id);
-      if (!key) return [];
-      const font = draft.pieces[id]?.font ?? defaultPieceFont(key, draft.edition);
-      return bundledFonts.includes(font) || additionalFonts.has(font) ? [font] : [];
-    }));
     const [preloaded] = await Promise.all([
       Promise.all([...usedSources].map(async src => {
         const image = new Image();
@@ -60,7 +54,7 @@ export async function generateProductionPdf(draft: DesignDraft, assets: Record<s
         catch { throw new Error("No pudimos cargar una imagen de la plantilla para imprimir."); }
         return [src, image] as const;
       })).then(entries => new Map(entries)),
-      Promise.all([...fonts].flatMap(font => [400, 700].map(weight => document.fonts.load(`${weight} 16px "${font}"`, "ÁÉÍÓÚÜÑ áéíóúüñ")))),
+      loadArtworkFonts(draft),
     ]);
     const render = (text: string) => {
       const studentName = { ...draft.pieces.studentName, text, hidden: !text };

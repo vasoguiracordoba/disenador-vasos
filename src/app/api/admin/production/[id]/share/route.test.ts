@@ -2,7 +2,7 @@
 import { expect, it, vi } from "vitest";
 import { createDefaultDraft } from "../../../../../../lib/design";
 import { productionAdmin } from "@/lib/production-admin";
-import { GET } from "./route";
+import { GET, PATCH } from "./route";
 
 vi.mock("@/lib/design", () => import("../../../../../../lib/design"));
 vi.mock("@/lib/order-reference", () => import("../../../../../../lib/order-reference"));
@@ -69,4 +69,40 @@ it("requiere acceso de administrador y un archivo de producción asociado", asyn
   expect(from).not.toHaveBeenCalledWith("production_exports");
   mockOrders(order, null);
   expect((await request()).status).toBe(404);
+});
+
+const patch = (combo: unknown) => PATCH(new Request("http://localhost", {
+  method: "PATCH", headers: { Authorization: "Bearer test", "Content-Type": "application/json" },
+  body: JSON.stringify({ combo }),
+}), { params: Promise.resolve({ id }) });
+
+function mockComboWrite(data: { id: string } | null) {
+  const query = {
+    update: vi.fn().mockReturnThis(),
+    eq: vi.fn().mockReturnThis(),
+    not: vi.fn().mockReturnThis(),
+    select: vi.fn().mockReturnThis(),
+    maybeSingle: async () => ({ data, error: null }),
+  };
+  const from = vi.fn(() => query);
+  vi.mocked(productionAdmin).mockResolvedValueOnce({ from } as unknown as Awaited<ReturnType<typeof productionAdmin>>);
+  return query;
+}
+
+it.each(["lente", "tiro", "lente_y_tiro", null])("registra la selección %s solo para un pedido exportado en producción", async combo => {
+  const query = mockComboWrite({ id });
+  expect(await (await patch(combo)).json()).toEqual({ combo });
+  expect(query.update).toHaveBeenCalledWith({ production_combo: combo });
+  expect(query.eq.mock.calls).toEqual([["id", id], ["status", "en_produccion"], ["deletion_pending", false]]);
+  expect(query.not.mock.calls).toEqual([["production_folder_id", "is", null], ["production_file_id", "is", null]]);
+});
+
+it("rechaza una selección inválida, un pedido fuera de producción y un solicitante sin acceso", async () => {
+  const query = mockComboWrite({ id });
+  expect((await patch("otro")).status).toBe(400);
+  expect(query.update).not.toHaveBeenCalled();
+  mockComboWrite(null);
+  expect((await patch("lente")).status).toBe(409);
+  vi.mocked(productionAdmin).mockResolvedValueOnce(undefined);
+  expect((await patch("lente")).status).toBe(403);
 });

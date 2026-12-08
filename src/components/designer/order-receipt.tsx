@@ -5,6 +5,8 @@ import { publicDesignHref } from "@/lib/order-reference";
 import { PieceIcon } from "./piece-icon";
 
 const focusHeading = (element: HTMLHeadingElement | null) => { element?.focus(); };
+// Leave room for WhatsApp clients with shorter attachment captions.
+const maxCaptionLength = 900;
 
 export function OrderSending() {
   return <section className="order-sending" role="status">
@@ -14,13 +16,32 @@ export function OrderSending() {
   </section>;
 }
 
-export function OrderReceipt({ code, viewCode, onFinish }: { code: string; viewCode: string; onFinish: () => Promise<void> }) {
+export function OrderReceipt({ code, viewCode, image, names, quantity, onFinish }: {
+  code: string; viewCode: string; image: string; names: string[]; quantity: number; onFinish: () => Promise<void>;
+}) {
   const codeText = useRef<HTMLElement>(null);
+  const messageField = useRef<HTMLTextAreaElement>(null);
   const [codeCopyState, setCodeCopyState] = useState<"copied" | "manual">();
-  const [copyState, setCopyState] = useState<"copied" | "manual">();
+  const [shareFallback, setShareFallback] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const [finishError, setFinishError] = useState(false);
   const url = new URL(publicDesignHref(viewCode), window.location.origin).href;
+  const fileName = `${code}-plantilla.png`;
+  const summary = [
+    `Código de diseño: ${code}`,
+    `Ver diseño en 3D: ${url}`,
+    "",
+    `Vasos en total: ${quantity}`,
+    `Con nombre: ${names.length}`,
+    `Sin nombre: ${quantity - names.length}`,
+  ].join("\n");
+  const message = names.length
+    ? `${summary}\n\nLista de nombres\n${names.map((name, index) => `${index + 1}. ${name}`).join("\n")}`
+    : summary;
+  const longMessage = message.length > maxCaptionLength;
+  const whatsAppHref = `https://wa.me/?text=${encodeURIComponent(longMessage ? summary : message)}`;
   async function copyCode() {
     try {
       await navigator.clipboard.writeText(code);
@@ -34,20 +55,35 @@ export function OrderReceipt({ code, viewCode, onFinish }: { code: string; viewC
     }
   }
 
-  async function shareLink() {
-    setCopyState(undefined);
-    if (typeof navigator.share === "function") {
+  async function shareDesign() {
+    setCopied(false);
+    if (!longMessage && navigator.share && navigator.canShare) {
+      setSharing(true);
       try {
-        await navigator.share({ title: `Mi diseño ${code}`, url });
-        return;
+        const bytes = Uint8Array.from(atob(image.slice(image.indexOf(",") + 1)), char => char.charCodeAt(0));
+        const data = { text: message, files: [new File([bytes], fileName, { type: "image/png" })] };
+        if (navigator.canShare(data)) {
+          await navigator.share(data);
+          setShareFallback(false);
+          return;
+        }
       } catch (error) {
         if (error instanceof DOMException && error.name === "AbortError") return;
+      } finally {
+        setSharing(false);
       }
     }
+    setShareFallback(true);
+  }
+
+  async function copyMessage() {
     try {
-      await navigator.clipboard.writeText(url);
-      setCopyState("copied");
-    } catch { setCopyState("manual"); }
+      await navigator.clipboard.writeText(message);
+      setCopied(true);
+    } catch {
+      messageField.current?.focus();
+      messageField.current?.select();
+    }
   }
 
   async function finish() {
@@ -78,11 +114,29 @@ export function OrderReceipt({ code, viewCode, onFinish }: { code: string; viewC
     </div>
 
     <div className="order-receipt-share">
-      <button type="button" className="button order-dialog-back" disabled={finishing} onClick={shareLink}>
+      <button type="button" className="button order-dialog-back" disabled={finishing || sharing} aria-busy={sharing}
+        onClick={shareDesign}>
         <PieceIcon name="Compartir" /> Compartir diseño
       </button>
-      {copyState === "copied" && <p role="status">Enlace copiado.</p>}
-      {copyState === "manual" && <label className="field"><span>Enlace para copiar</span><input readOnly value={url} onFocus={event => event.currentTarget.select()} /></label>}
+      {shareFallback && <div className="order-receipt-share-fallback" role="group" aria-label="Compartir por WhatsApp">
+        <p>{longMessage
+          ? "Copiá el mensaje completo y pegalo en el chat de WhatsApp. Descargá la plantilla para adjuntarla."
+          : "Descargá la plantilla y adjuntala en el chat de WhatsApp. El mensaje ya está preparado."}</p>
+        <label className="field">
+          <span>Mensaje del diseño</span>
+          <textarea ref={messageField} readOnly value={message} rows={4} />
+        </label>
+        <button type="button" className="button order-dialog-back" disabled={finishing} onClick={copyMessage}>
+          <PieceIcon name="Duplicar" /> Copiar mensaje
+        </button>
+        {copied && <p role="status">Mensaje copiado.</p>}
+        <a className="button order-dialog-back" href={image} download={fileName}>
+          <PieceIcon name="Descargar" /> Descargar plantilla
+        </a>
+        <a className="button order-dialog-back" href={whatsAppHref} target="_blank" rel="noopener noreferrer">
+          <PieceIcon name="Compartir" /> Abrir WhatsApp
+        </a>
+      </div>}
     </div>
 
     <div className="order-receipt-finish">

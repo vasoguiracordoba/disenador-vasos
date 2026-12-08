@@ -17,6 +17,13 @@ const googleAdminState=process.env.PLAYWRIGHT_GOOGLE_ADMIN_STATE;
 
 test("bloquea el WhatsApp del enlace y conserva las correcciones del nombre", async ({page}) => {
   await page.goto("/disenar?nombre=luc%C3%ADa%20%20P%C3%89REZ&telefono=%2B56961234567&origen=invitacion");
+  const choices = page.getByRole("dialog", { name: "¿Cómo querés diseñar tu vaso?" });
+  await expect(choices).toBeVisible();
+  await expect(page.locator(".designer-page")).toHaveCount(0);
+  await choices.getByRole("button", { name: "Cerrar opciones" }).click();
+  await expect(choices).toBeHidden();
+  await page.locator(".hero").getByRole("button", { name: "Diseñar mi vaso" }).click();
+  await choices.getByRole("button", { name: "Diseñar a mano" }).click();
   const prepare = page.getByRole("button", {name:"Preparar diseño", exact:true});
   await prepare.click();
   const order = page.getByRole("dialog", {name:"Preparar diseño"});
@@ -70,6 +77,7 @@ test("permite ingresar a mano los datos omitidos en el enlace", async ({page}) =
 
 test("permite corregir el país y el número inválido del enlace", async ({page}) => {
   await page.goto("/disenar?nombre=Lucas&telefono=933515550123");
+  await page.getByRole("dialog", { name: "¿Cómo querés diseñar tu vaso?" }).getByRole("button", { name: "Diseñar a mano" }).click();
   await page.getByRole("button", {name:"Preparar diseño", exact:true}).click();
   const order = page.getByRole("dialog", {name:"Preparar diseño"});
   const country = order.getByRole("button", {name:"País del WhatsApp: Afganistán (+93)"});
@@ -124,8 +132,16 @@ test("ubica el nombre del alumno y permite preparar sin él", { tag: "@student-n
   const order=page.getByRole("dialog",{name:"Preparar diseño"});
   await expect(order.getByText(/no aparecerán en los vasos/)).toHaveCount(0);
   await order.getByText("Nombres para los vasos").click();
-  await order.getByLabel("Nombre para el vaso").fill("María, Juan");
-  await order.getByRole("button",{name:"Agregar",exact:true}).click();
+  await order.getByRole("button",{name:"Pegar lista"}).click();
+  const listEntry = order.getByLabel("Lista de nombres");
+  const addNames = order.getByRole("button",{name:"Agregar nombres"});
+  await listEntry.fill(Array.from({length:401}, () => "María").join("\n"));
+  await expect(addNames).toBeDisabled();
+  await expect(order.getByRole("alert")).toContainText("400 nombres");
+  await listEntry.fill("1- Gaston\n2-martin; • SoFíA\t 4. María José");
+  await addNames.click();
+  await expect(order.getByRole("list",{name:"Nombres cargados"}).getByRole("listitem"))
+    .toHaveText(["Gaston","Martin","Sofía","María José"]);
   await order.getByRole("button",{name:"Volver al diseño"}).click();
   await page.getByRole("button",{name:"Eliminar pieza"}).click();
   const removal=page.getByRole("dialog",{name:"¿Quitar el nombre del alumno?"});
@@ -157,9 +173,9 @@ test("ubica el nombre del alumno y permite preparar sin él", { tag: "@student-n
   await placement.getByLabel("Nombre de ejemplo").fill("Valentina");
   await placement.getByRole("button",{name:"Colocar nombre"}).click();
   await prepare.click();
-  await expect(order.getByLabel("Cantidad de vasos")).toHaveAttribute("min","2");
+  await expect(order.getByLabel("Cantidad de vasos")).toHaveAttribute("min","4");
   await expect(confirm).toBeDisabled();
-  await order.getByLabel("Cantidad de vasos").fill("3");
+  await order.getByLabel("Cantidad de vasos").fill("5");
   await order.getByRole("checkbox", {name:"Acepto la política de privacidad"}).check();
   await expect(confirm).toBeEnabled();
 });
@@ -303,18 +319,22 @@ test("entrega un pedido local, protege sus datos y permite ver el diseño desde 
   await expect(receipt.getByText("Código copiado.", {exact:true})).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(code);
   await page.evaluate(() => {
+    Object.defineProperty(navigator, "canShare", { configurable:true, value: () => true });
     Object.defineProperty(navigator, "share", { configurable:true, value: async (data: ShareData) => {
-      sessionStorage.setItem("test-shared-url", data.url ?? "");
+      sessionStorage.setItem("test-shared-message", data.text ?? "");
+      sessionStorage.setItem("test-shared-file", data.files?.[0].name ?? "");
     }});
   });
   const share = receipt.getByRole("button", {name:"Compartir diseño"});
   await share.click();
-  expect(await page.evaluate(() => sessionStorage.getItem("test-shared-url"))).toBe(new URL(href, page.url()).href);
-  await expect(receipt.getByRole("group", {name:"Opciones para compartir"})).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => sessionStorage.getItem("test-shared-message"))).toContain(new URL(href, page.url()).href);
+  expect(await page.evaluate(() => sessionStorage.getItem("test-shared-file"))).toBe(`${code}-plantilla.png`);
+  await expect(receipt.getByRole("group", {name:"Compartir por WhatsApp"})).toHaveCount(0);
   await page.evaluate(() => Object.defineProperty(navigator, "share", { configurable:true, value: undefined }));
   await share.click();
-  await expect(receipt.getByText("Enlace copiado.", {exact:true})).toBeVisible();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(new URL(href, page.url()).href);
+  await receipt.getByRole("button", {name:"Copiar mensaje", exact:true}).click();
+  await expect(receipt.getByText("Mensaje copiado.", {exact:true})).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(new URL(href, page.url()).href);
   expect(await page.evaluate(key => localStorage.getItem(key), DRAFT_STORAGE_KEY)).toBeNull();
   await expect.poll(() => page.evaluate(() => new Promise<string[]>((resolve, reject) => {
     const open = indexedDB.open("vaso-guira-recursos", 1);

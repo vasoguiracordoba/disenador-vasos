@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { createDefaultDraft, type DesignDraft, type PieceStyle } from "./design";
 import { foldMargin, sideMargin } from "./print-layout";
+import { referenceFonts } from "./artwork-fonts";
 
 export const referenceModel = "gpt-5.4-mini";
 export const maxReferenceBytes = 2 * 1024 * 1024;
@@ -65,8 +66,7 @@ export function composeReferenceDraft(proposal: ReferenceProposal): DesignDraft 
     style.paletteIndex = palette.indexOf(style.color);
     if (layer.kind === "shape") pieces["import:" + index] = { ...style, vectorPath: shapePath(layer.shape, width, height) };
     else if (layer.text.trim()) {
-      const fonts = { bold: "Arial", condensed: "Barlow Condensed", serif: "Georgia" };
-      pieces["slogan:reference-" + index] = { ...style, text: layer.text.trim(), font: fonts[layer.font],
+      pieces["slogan:reference-" + index] = { ...style, text: layer.text.trim(), font: referenceFonts[layer.font],
         align: "center", textWidth: width, textSize: Math.max(1, Math.min(height * .85, width / (layer.text.length * .67))) };
     }
   });

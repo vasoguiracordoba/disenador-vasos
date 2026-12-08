@@ -1,6 +1,7 @@
 import {modelVector as legacyVector,vectorIds as legacyIds,type ModelVector} from "./legacy-model-vectors";
 import { continuousMotifs, creativeAccent, creativeMotifs } from "./creative-motifs";
 import {wraps, wrapInlay} from "./wrap-motifs";
+import {catalogEdition, egresadosModels} from "./egresados-catalog";
 export type {ModelVector} from "./legacy-model-vectors";
 
 type Profile = "level"|"chevron"|"arc"|"sweep"|"wave"|"relief";
@@ -75,6 +76,7 @@ const uniforms=[
 
 export function vectorIds(model:number,colorCount:number,edition?:number) {
   if (!edition) return legacyIds(model,colorCount);
+  if (edition === catalogEdition) return egresadosModels[model - 1].vectors.map((_, index) => `base-${model}-${index}`);
   if (edition === 4) return [
     ...wraps[model-1].pieces.map((_,i) => `base-${model}-${i}`),
     ...Array.from({length:colorCount},(_,i) => `accent-${model}-${2*i}`),
@@ -89,6 +91,13 @@ export function modelVector(id:string,model:number,colorCount:number,edition?:nu
   const match=/^(base|accent)-(\d+)-(\d+)(?::[\w-]+)?$/.exec(id);
   if(!match || Number(match[2])!==model) return;
   const index=Number(match[3]), uniform=uniforms[model-1];
+  if (edition === catalogEdition) {
+    if (match[1] !== "base") return;
+    const vector = egresadosModels[model - 1].vectors[index];
+    return vector?.fallbackSlot !== undefined && vector.slot >= 4 + colorCount
+      ? {...vector, slot: vector.fallbackSlot}
+      : vector;
+  }
   if (edition === 4) {
     if (match[1] === "base") return wraps[model-1].pieces[index];
     if (index % 2 === 0 && index / 2 < colorCount) return wrapInlay(model,index / 2,colorCount);

@@ -48,3 +48,28 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     return reply({}, 503);
   }
 }
+
+const comboRequest = z.strictObject({ combo: z.enum(["lente", "tiro", "lente_y_tiro"]).nullable() });
+
+export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  if (!z.uuid().safeParse(id).success) return reply({}, 404);
+
+  try {
+    const db = await productionAdmin(request);
+    if (!db) return reply({}, 403);
+    const parsed = comboRequest.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) return reply({ message: "Elegí un combo válido." }, 400);
+
+    const { data, error } = await db.from("design_orders")
+      .update({ production_combo: parsed.data.combo })
+      .eq("id", id).eq("status", "en_produccion").eq("deletion_pending", false)
+      .not("production_folder_id", "is", null).not("production_file_id", "is", null)
+      .select("id").maybeSingle();
+    if (error) return reply({ message: "No pudimos guardar el combo. Volvé a intentarlo." }, 503);
+    if (!data) return reply({ message: "El pedido ya no permite registrar un combo." }, 409);
+    return reply({ combo: parsed.data.combo });
+  } catch {
+    return reply({ message: "No pudimos guardar el combo. Volvé a intentarlo." }, 503);
+  }
+}

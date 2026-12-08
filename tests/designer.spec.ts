@@ -1,8 +1,16 @@
 import { addFreeText, editHeadline, skipEditorTour } from "./canvas-actions";
 import { expect, test, type Page } from "@playwright/test";
 import { createDefaultDraft, DRAFT_STORAGE_KEY, orderedPieces } from "../src/lib/design";
+import { artworkFonts } from "../src/lib/artwork-fonts";
 
 const selectedInk = (page:Page) => page.locator(".ink-current-tone > i");
+
+async function seedShortHeadline(page: Page) {
+  const draft = { ...createDefaultDraft(), headline: "PROMO" };
+  await page.addInitScript(({ key, draft }) => {
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify(draft));
+  }, { key: DRAFT_STORAGE_KEY, draft });
+}
 
 test.beforeEach(async ({ page }, testInfo) => {
   if (!testInfo.tags.includes("@editor-tour")) await skipEditorTour(page);
@@ -87,6 +95,7 @@ test("actualiza el frente y dorso cuando WebGL no está disponible", async ({ pa
 
 test("reduce la copia de una imagen grande en el lienzo y conserva el original", async ({ page }) => {
   await page.goto("/disenar");
+  await expect(page.locator("main[data-ready=true]")).toBeVisible();
   const source = await page.evaluate(() => {
     const canvas = document.createElement("canvas");
     canvas.width = 2000;
@@ -198,6 +207,7 @@ test("el vaso recorta un vector al cruzar la guía lateral", async ({page}) => {
 
 test("edita un texto desde el lienzo y modifica su copia por separado", async ({page}) => {
   await page.setViewportSize({width: 1680, height: 900});
+  await seedShortHeadline(page);
   await page.goto("/disenar");
   const stage = page.locator(".konva-wrap .konvajs-content");
   await expect(stage).toBeVisible();
@@ -336,8 +346,9 @@ test("mantiene las herramientas fijas y permite editar y preparar en celular y t
       expect(canvasBox.width).toBeGreaterThan(size.width*.7);
     }
     const before=await viewer.screenshot();
-    const headlineY=await page.evaluate(key=>JSON.parse(localStorage.getItem(key)!).headlineY,DRAFT_STORAGE_KEY);
-    await page.mouse.click(canvasBox.x+canvasBox.width/4,canvasBox.y+canvasBox.height*(headlineY+24)/560);
+    const headline=await page.evaluate(key=>JSON.parse(localStorage.getItem(key)!).pieces.headline,DRAFT_STORAGE_KEY);
+    await page.mouse.click(canvasBox.x+canvasBox.width*(headline.x+headline.textWidth/2)/720,
+      canvasBox.y+canvasBox.height*(headline.y+headline.textHeight/2)/560);
     await page.getByRole("button",{name:"Editar",exact:true}).click();
     await page.getByLabel("Contenido de la pieza").fill("PROMO "+size.width);
     await expect.poll(async()=>!(await viewer.screenshot()).equals(before)).toBe(true);
@@ -374,6 +385,7 @@ test("mantiene las herramientas fijas y permite editar y preparar en celular y t
 test("conserva el borrador antes del envío y lo limpia al confirmar", async ({ page }) => {
   test.setTimeout(60_000);
   const submission = Promise.withResolvers<void>();
+  let submittedImage: string;
   await page.addInitScript(({key,draft})=>{
     if(!sessionStorage.getItem("seeded-order-test")) {
       localStorage.setItem(key,JSON.stringify(draft));
@@ -382,6 +394,7 @@ test("conserva el borrador antes del envío y lo limpia al confirmar", async ({ 
   },{key:DRAFT_STORAGE_KEY,draft:createDefaultDraft()});
   await page.route("**/api/designs", async route => {
     const { draft, image, imageKind } = route.request().postDataJSON();
+    submittedImage = image;
     expect(draft).toMatchObject({ names: "Ana María\nLuca", cupQuantity: 3, customerName: "Ana Pérez", customerPhone: "+56961234567", customerPhoneCountry: "CL" });
     const png=Buffer.from(image.split(",")[1], "base64");
     expect(imageKind).toBe("template");
@@ -478,6 +491,40 @@ test("conserva el borrador antes del envío y lo limpia al confirmar", async ({ 
   const receipt = page.getByRole("dialog", { name: "Solicitud de diseño enviada" });
   await expect(receipt.getByText("VG-1025", { exact: true })).toBeVisible();
   expect(await page.evaluate(key => localStorage.getItem(key), DRAFT_STORAGE_KEY)).toBeNull();
+  const url = new URL("/ver-diseno?codigo=VG-1025", page.url()).href;
+  const message = [
+    "Código de diseño: VG-1025", `Ver diseño en 3D: ${url}`, "", "Vasos en total: 3",
+    "Con nombre: 2", "Sin nombre: 1", "", "Lista de nombres", "1. Ana María", "2. Luca",
+  ].join("\n");
+  const share = receipt.getByRole("button", { name: "Compartir diseño" });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "canShare", { configurable: true, value: () => true });
+    Object.defineProperty(navigator, "share", { configurable: true, value: async ({ text, files }: ShareData) => {
+      const file = files?.[0];
+      const image = file && new Uint8Array(await file.arrayBuffer());
+      sessionStorage.setItem("receipt-share", JSON.stringify({ text, name: file?.name,
+        image: image && Array.from(image).map(byte => byte.toString(16).padStart(2, "0")).join("") }));
+    } });
+  });
+  await share.click();
+  await expect.poll(() => page.evaluate(() => JSON.parse(sessionStorage.getItem("receipt-share") ?? "null")))
+    .toEqual({ text: message, name: "VG-1025-plantilla.png", image: Buffer.from(submittedImage!.split(",")[1], "base64").toString("hex") });
+  const fallback = receipt.getByRole("group", { name: "Compartir por WhatsApp" });
+  await expect(fallback).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate(() => Object.defineProperty(navigator, "canShare", { configurable: true, value: () => false }));
+  await share.click();
+  await expect(fallback.getByLabel("Mensaje del diseño")).toHaveValue(message);
+  await expect(fallback.getByRole("link", { name: "Abrir WhatsApp" }))
+    .toHaveAttribute("href", "https://wa.me/?text=" + encodeURIComponent(message));
+  await expect(fallback.getByRole("link", { name: "Descargar plantilla" })).toHaveAttribute("href", submittedImage!);
+  const download = page.waitForEvent("download");
+  await fallback.getByRole("link", { name: "Descargar plantilla" }).click();
+  expect((await download).suggestedFilename()).toBe("VG-1025-plantilla.png");
+  await fallback.getByRole("button", { name: "Copiar mensaje" }).click();
+  await expect(fallback.getByRole("status")).toHaveText("Mensaje copiado.");
+  expect((await page.evaluate(() => navigator.clipboard.readText())).replaceAll("\r\n", "\n")).toBe(message);
 
   await page.reload();
   await page.waitForFunction(() => document.querySelector("main[data-ready=true]"));
@@ -843,19 +890,19 @@ for (const existingDraft of [false, true]) test(`reconstruye la estampa y abre u
       ],
     } });
   });
-  await page.addInitScript(({ key, draft }) => {
+  if (existingDraft) await page.addInitScript(({ key, draft }) => {
     if (!sessionStorage.getItem("seeded-reference-test")) {
       localStorage.setItem(key, JSON.stringify(draft));
       sessionStorage.setItem("seeded-reference-test", "1");
     }
   }, { key: DRAFT_STORAGE_KEY, draft: { ...createDefaultDraft(), startMode: "manual", headline: "GASTON", cupColor: "#6431ae" } });
-  await page.goto("/disenar");
-  await expect(page.locator("main[data-ready=true]")).toBeVisible();
+  await page.goto(existingDraft ? "/" : "/disenar?nombre=matias&telefono=543513736621&origen=invitacion");
   const oldDraft = await page.evaluate(key=>localStorage.getItem(key), DRAFT_STORAGE_KEY);
-  await page.getByRole("link", { name: "Volver al inicio" }).click();
-  await expect(page).toHaveURL(/\/$/);
-  if (!existingDraft) await page.evaluate(key=>localStorage.removeItem(key), DRAFT_STORAGE_KEY);
-  await page.locator(".hero").getByRole("button", { name: "Diseñar mi vaso" }).click();
+  if (existingDraft) await page.locator(".hero").getByRole("button", { name: "Diseñar mi vaso" }).click();
+  else {
+    await expect(page.getByRole("dialog", { name: "¿Cómo querés diseñar tu vaso?" })).toBeVisible();
+    await expect(page.locator(".designer-page")).toHaveCount(0);
+  }
   await page.getByRole("button", { name: "Empezar con una foto de referencia" }).click();
   if (existingDraft) {
     const draftChoice = page.getByRole("dialog", { name: "Tenés un borrador local" });
@@ -863,7 +910,7 @@ for (const existingDraft of [false, true]) test(`reconstruye la estampa y abre u
     expect(await page.evaluate(key => localStorage.getItem(key), DRAFT_STORAGE_KEY)).toBe(oldDraft);
     await draftChoice.getByRole("button", { name: "Continuar con el borrador" }).click();
     await expect(page.locator("main[data-ready=true]")).toBeVisible();
-    expect(await page.evaluate(key => localStorage.getItem(key), DRAFT_STORAGE_KEY)).toBe(oldDraft);
+    expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), DRAFT_STORAGE_KEY)).toEqual(JSON.parse(oldDraft!));
     await page.getByRole("link", { name: "Volver al inicio" }).click();
     await page.locator(".hero").getByRole("button", { name: "Diseñar mi vaso" }).click();
     await page.getByRole("button", { name: "Empezar con una foto de referencia" }).click();
@@ -988,12 +1035,22 @@ for (const existingDraft of [false, true]) test(`reconstruye la estampa y abre u
   await expect(dialog).not.toHaveCSS("caret-color", "rgba(0, 0, 0, 0)");
   await expect(dialog.getByRole("button", { name: "Cerrar opciones" })).toBeVisible();
   await dialog.getByRole("button", { name: "Abrir en el editor" }).click();
-  await expect(page).toHaveURL(/\/disenar$/);
+  await expect(page).toHaveURL(existingDraft ? "/disenar" : "/disenar?origen=invitacion");
   await expect(page.locator(".design-start-dialog:modal")).toHaveCount(0);
   await expect(page.locator(".designer-layout-pro")).toHaveAttribute("data-templates", "false");
   await expect.poll(()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)!).cupColor,DRAFT_STORAGE_KEY)).toBe(existingDraft ? "#0094cc" : "#963fd6");
   await expect(page.getByRole("button", { name: "Diseños prearmados", includeHidden: true })).toHaveCount(0);
   await expect(page.locator(".template-gallery")).toHaveCount(0);
+  if (!existingDraft) {
+    await page.getByRole("button", { name: "Preparar diseño", exact: true }).click();
+    const order = page.getByRole("dialog", { name: "Preparar diseño" });
+    await expect(order.getByLabel("Tu nombre")).toHaveValue("Matias");
+    await expect(order.getByRole("button", { name: "País del WhatsApp: Argentina (+54)" })).toBeDisabled();
+    const phone = order.getByLabel("Número con código de área");
+    await expect(phone).toHaveValue("3513736621");
+    await expect(phone).toBeDisabled();
+    await order.getByRole("button", { name: "Volver al diseño" }).click();
+  }
   await page.getByRole("button", { name: "Agregar detalles" }).click({ timeout: 5000 });
   await expect(page.getByRole("dialog", { name: "Catálogo de detalles" })).toBeVisible();
   await page.getByRole("button", { name: "Cerrar detalles" }).click();
@@ -1115,6 +1172,7 @@ test("permite cancelar o reemplazar desde otra foto un diseño de referencia", a
 
 test("redimensiona desde la esquina y los cuatro lados y deshace cada gesto", async ({page})=>{
   await page.setViewportSize({width:1680,height:900});
+  await seedShortHeadline(page);
   await page.goto("/disenar");
   const stage=page.locator(".konva-wrap .konvajs-content");
   await expect(stage).toBeVisible();
@@ -1187,13 +1245,16 @@ test("aplica los controles contextuales de texto, trazo e imagen", async ({page}
   await expect(panel.getByRole("spinbutton")).toHaveValue("1");
   await back();
   await submenu("Fuente");
-  await expect(panel.getByRole("group",{name:"Familia tipográfica"}).getByRole("button")).toHaveCount(20);
-  await button("Playfair Display").click();
-  await expect(button("Playfair Display")).toHaveAttribute("aria-pressed","true");
-  expect(await page.evaluate(()=>document.fonts.check('700 16px "Playfair Display"'))).toBe(true);
-  await button("Ojuju").click();
-  await expect(button("Ojuju")).toHaveAttribute("aria-pressed","true");
-  await expect.poll(()=>page.evaluate(()=>[...document.fonts].some(font=>font.family==="Ojuju"&&font.status==="loaded"))).toBe(true);
+  await expect(panel.getByRole("group",{name:"Familia tipográfica"}).getByRole("button"))
+    .toHaveText(artworkFonts.map(({label}) => `${label}Tu texto`));
+  await expect.poll(() => page.evaluate(families => families.filter(family =>
+    [...document.fonts].some(face => face.family === family && face.status === "loaded")),
+  artworkFonts.map(({family}) => family))).toHaveLength(18);
+  await button("Caligrafía").click();
+  await expect(button("Caligrafía")).toHaveAttribute("aria-pressed","true");
+  await button("Gótica").focus();
+  await page.keyboard.press("Enter");
+  await expect(button("Gótica")).toHaveAttribute("aria-pressed","true");
   await back();
   await submenu("Orientación");
   await button("Vertical").click();
@@ -1250,23 +1311,20 @@ test("muestra los modelos de a tres y conserva la composición elegida", async (
   }
   await expect(more).toHaveCount(0);
   await cards.last().click();
-  await editHeadline(page, 166);
+  await editHeadline(page, 100);
   await page.getByLabel("Contenido de la pieza").fill("PROMO SUR");
   await page.reload();
   await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key)!).headline, DRAFT_STORAGE_KEY)).toBe("PROMO SUR");
   const saved=await page.evaluate(key=>JSON.parse(localStorage.getItem(key)!),DRAFT_STORAGE_KEY);
-  expect(saved).toMatchObject({modelId:23,edition:4,templateApplied:true,pieces:{
-    headline:{font:"Playfair Display"}, "slogan:template-caption":{text:"NOCHE DE EGRESADOS"},
+  expect(saved).toMatchObject({modelId:23,edition:5,templateApplied:true,pieces:{
+    headline:{font:"Times New Roman"}, "slogan:template-year-1":{text:createDefaultDraft().promoYear},
   }});
 });
 
-test("la pista del prearmado conserva el color a los dos lados de la guía central", async ({page}) => {
+test("el primer prearmado conserva la franja de lado a lado", async ({page}) => {
   await page.setViewportSize({width: 1440, height: 900});
   await page.goto("/disenar");
-  const more = page.getByRole("button", {name: "Cargar más"});
-  await more.click();
-  await more.click();
-  await page.getByRole("button", {name: "Elegir modelo 7: Pista"}).click();
+  await page.getByRole("button", {name: "Elegir modelo 1: Franjas horizontales"}).click();
   const artwork = page.locator(".konva-wrap canvas").first();
   await expect.poll(() => artwork.evaluate((canvas: HTMLCanvasElement) => {
     const context = canvas.getContext("2d")!;
@@ -1276,14 +1334,22 @@ test("la pista del prearmado conserva el color a los dos lados de la guía centr
   })).toEqual(Array.from({length: 3}, () => [165, 27, 61, 255]));
 });
 
-test("aplica un nuevo color al lienzo y a los 23 diseños prearmados", async ({page})=>{
+test("aplica colores nuevos a las zonas previstas y renderiza los 23 modelos", async ({page})=>{
   await page.setViewportSize({width:1680,height:900});
+  const runtimeErrors: string[] = [];
+  page.on("pageerror", error => runtimeErrors.push(error.message));
+  page.on("response", response => {
+    if (response.url().includes("/fonts/catalog/") && response.status() >= 400) {
+      runtimeErrors.push(`Falló un recurso del catálogo: ${response.status()}`);
+    }
+  });
   await page.goto("/disenar");
+  await page.getByRole("button", {name: "Elegir modelo 1: Franjas horizontales"}).click();
   const colors=page.getByRole("button",{name:"Colores",exact:true});
   await colors.click();
   const add=page.getByRole("button",{name:/Agregar color/});
   await add.click();
-  const swatch=page.getByLabel("Color de paleta · Color 4");
+  const swatch=page.getByLabel("Color de paleta · Color 3");
   await swatch.click();
   await page.getByLabel("Tono",{exact:true}).fill("145");
   const green=await readInk(page);
@@ -1304,17 +1370,21 @@ test("aplica un nuevo color al lienzo y a los 23 diseños prearmados", async ({p
   }
   await expect.poll(()=>artwork.evaluate(paintsGreen,green.channels)).toBe(true);
   await expect(thumbnails).toHaveCount(23);
-  for(const thumbnail of await thumbnails.all()) {
+  for(const [index, thumbnail] of (await thumbnails.all()).entries()) {
     await thumbnail.scrollIntoViewIfNeeded();
     const faces = thumbnail.locator(".template-cup canvas");
     await expect(faces).toHaveCount(2);
-    await expect.poll(async () => (await Promise.all((await faces.all()).map(face => face.evaluate(paintsGreen,green.channels)))).some(Boolean)).toBe(true);
+    await expect.poll(async () => (await Promise.all((await faces.all()).map(face => face.evaluate(paintsGreen,[165,27,61])))).some(Boolean)).toBe(true);
+    if (index === 0 || index === 1 || index === 8) {
+      const hasExtraZone = index !== 8;
+      await expect.poll(async () => (await Promise.all((await faces.all()).map(face => face.evaluate(paintsGreen,green.channels)))).some(Boolean)).toBe(hasExtraZone);
+    }
   }
   await colors.click();
   await add.click();
   await page.reload();
   await colors.click();
-  await expect(page.getByLabel("Color de paleta · Color 5")).toBeVisible();
+  await expect(page.getByLabel("Color de paleta · Color 4")).toBeVisible();
   await swatch.click();
   await expect(selectedInk(page)).toHaveCSS("background-color",green.rgb);
   await expect(page.getByLabel(/Opacidad ·/)).toHaveCount(0);
@@ -1326,11 +1396,12 @@ test("aplica un nuevo color al lienzo y a los 23 diseños prearmados", async ({p
   await swatch.click();
   await expect(selectedInk(page)).toHaveCSS("background-color",lighter.rgb);
   await page.getByRole("button",{name:"Cancelar edición de color"}).click();
-  await page.getByLabel("Quitar Color 4").click();
-  await expect(page.getByLabel("Color de paleta · Color 5")).toHaveCount(0);
+  await page.getByLabel("Quitar Color 3").click();
+  await expect(page.getByLabel("Color de paleta · Color 4")).toHaveCount(0);
   await page.getByLabel("Quitar Fondo o Base").click();
   await expect(page.getByLabel("Color de paleta · Fondo o Base")).toBeVisible();
-  await expect(page.getByLabel("Color de paleta · Color 4")).toHaveCount(0);
+  await expect(page.getByLabel("Color de paleta · Color 3")).toHaveCount(0);
+  expect(runtimeErrors).toEqual([]);
 });
 
 test("agrega textos independientes sin ampliar el panel de configuración", async ({page})=>{
@@ -1567,8 +1638,8 @@ for (const width of [390, 1440]) {
       await button(model).click();
     };
     await expect(button("Deshacer")).toBeDisabled();
-    await choose("Elegir modelo 2: Tribuna");
-    await choose("Elegir modelo 3: Órbita");
+    await choose("Elegir modelo 2: Franjas en V");
+    await choose("Elegir modelo 3: PROMO repetida");
     await addFreeText(page);
     await button("Cerrar menú").click();
     await button("Deshacer").click();
@@ -1725,6 +1796,7 @@ test("carga banderas en celular y dibuja la bandera elegida en el lienzo",async(
 test("procesa una imagen transparente con IA y restaura el original",async({page})=>{
   await page.setViewportSize({width:390,height:784});
   await page.goto("/disenar");
+  await expect(page.locator("main[data-ready=true]")).toBeVisible();
   const source=await page.evaluate(()=>{
     const canvas=document.createElement("canvas");
     canvas.width=48;canvas.height=32;
@@ -1778,6 +1850,7 @@ test("procesa una imagen transparente con IA y restaura el original",async({page
 
 test("confirma el recorte antes de modificar los píxeles de una imagen opaca",async({page})=>{
   await page.goto("/disenar");
+  await expect(page.locator("main[data-ready=true]")).toBeVisible();
   const source=await page.evaluate(()=>{
     const canvas=document.createElement("canvas");
     canvas.width=160;canvas.height=120;
