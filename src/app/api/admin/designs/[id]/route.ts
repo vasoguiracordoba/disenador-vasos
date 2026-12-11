@@ -1,8 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { canAccessAdmin } from "@/lib/admin-access";
-import { deleteOrderImage } from "@/lib/order-images";
-import { orderLayerPath } from "@/lib/order-layers";
+import { removeDiscardedOrderVersions, removeOrderArtwork } from "@/lib/order-version-files";
 import { canDeleteOrder } from "@/lib/order-status";
 import { deleteProductionFolder, driveAccess, driveConfig, DriveError } from "@/lib/production-drive";
 import { productionAdmin } from "@/lib/production-admin";
@@ -59,6 +58,9 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
     const claim = await db.from("design_orders").update({ deletion_pending: true })
       .eq("id", id).eq("status", order.status).eq("updated_at", parsed.data.updatedAt).eq("deletion_pending", false)
       .select("id").maybeSingle();
+    if (claim.error?.code === "23514" && claim.error.message.startsWith("Terminá de guardar el ajuste")) {
+      return Response.json({ message: claim.error.message }, { status: 409 });
+    }
     if (claim.error) return Response.json({ message: "No pudimos iniciar la eliminación. Reintentá." }, { status: 503 });
     if (!claim.data) return Response.json({ message: "El pedido cambió. Volvé a abrirlo antes de eliminarlo." }, { status: 409 });
   }
@@ -84,15 +86,12 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
       for (const folder of folders) await deleteProductionFolder(token, folder);
     }
 
+    if (!await removeDiscardedOrderVersions(db, id)) {
+      throw new Error("Quedaron archivos históricos pendientes de eliminar.");
+    }
     const paths = new Set([order.image_path]);
     if (/^[a-f0-9]{64}$/.test(order.request_hash)) paths.add(order.request_hash + ".png");
-    const layers = orderLayerPath(order.image_path);
-    if (layers) await deleteOrderImage(layers);
-    for (const path of paths) await deleteOrderImage(path);
-    if (process.env.ORDER_STORAGE_PROVIDER !== "supabase") {
-      const legacy = await db.storage.from("finished-designs").remove([...paths]);
-      if (legacy.error && !("statusCode" in legacy.error && String(legacy.error.statusCode) === "404")) throw legacy.error;
-    }
+    await removeOrderArtwork(db, paths);
 
     const result = await db.from("design_orders").delete().eq("id", id).eq("deletion_pending", true);
     if (result.error) throw result.error;

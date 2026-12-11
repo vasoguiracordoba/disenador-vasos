@@ -4,8 +4,8 @@ import type { ReferenceLayerPlan } from "./reference-layer-plan";
 import { createPieceId, designDraftSchema, maxPieceScale, minPieceScale } from "./design";
 import { sideMargin } from "./print-layout";
 import type { StoredImage } from "./image-processing/draft-images";
-import { referenceFonts } from "./artwork-fonts";
-import { loadCanvasFont } from "@/components/designer/designer-fonts";
+import { artworkFontStack, referenceFonts } from "./artwork-fonts";
+import { loadCanvasFont, needsExtendedFont } from "@/components/designer/designer-fonts";
 
 const leftEdge = 720 * sideMargin;
 const printWidth = 720 - leftEdge * 2;
@@ -45,8 +45,12 @@ export async function composeEditableReconstruction(canvas: HTMLCanvasElement, p
   const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
   const { layers: { baseColor, detailed, texts, objects }, background } = await runSeparation(pixels, plan, signal);
   if (!objects.length && !texts.length) return;
-  const fonts = new Set(texts.map(text => referenceFonts[text.font]));
-  await Promise.all([...fonts].map(loadCanvasFont));
+  const fonts = new Map<string, boolean>();
+  for (const text of texts) {
+    const font = referenceFonts[text.font];
+    fonts.set(font, Boolean(fonts.get(font) || needsExtendedFont(text.text)));
+  }
+  await Promise.all([...fonts].map(([font, extended]) => loadCanvasFont(font, extended)));
   signal.throwIfAborted();
   const shapes = objects.map(object=>solidReferenceShape(object.pixels));
   const palette = [...texts.map(text => text.color), ...shapes.flatMap(shape=>shape ? [shape.color] : [])];
@@ -83,8 +87,8 @@ export async function composeEditableReconstruction(canvas: HTMLCanvasElement, p
     const width = (right-left)*scale;
     const height = (bottom-top)*scale;
     const font = referenceFonts[text.font];
-    context.font = `bold 100px "${font}"`;
-    const metrics = context.measureText(text.text);
+    context.font = `bold 100px ${artworkFontStack(font)}`;
+    const metrics = context.measureText(text.text.normalize("NFC"));
     const curve = Math.max(-100, Math.min(100, text.curve*scale));
     const glyphHeight = height-Math.abs(curve);
     const fontSize = Math.min(560, Math.max(1, 100*glyphHeight/Math.max(metrics.actualBoundingBoxAscent+metrics.actualBoundingBoxDescent,1)));

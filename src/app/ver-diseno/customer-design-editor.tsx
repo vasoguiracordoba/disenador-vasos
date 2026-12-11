@@ -72,6 +72,8 @@ export function CustomerDesignEditor({ code, close }: { code: string; close: (me
           body: JSON.stringify({
             id: design.id, previous: design.previous, updatedAt: design.updatedAt, customerCode: code,
             draft, image, imageKind: "template", layers,
+            personalizarNombres: draft.names !== design.draft.names ||
+              JSON.stringify(draft.nameDetails ?? []) !== JSON.stringify(design.draft.nameDetails ?? []),
           }),
         });
         if (!response.ok) {

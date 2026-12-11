@@ -5,7 +5,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { PieceIcon } from "@/components/designer/piece-icon";
 import { restoreDraftStartMode, type DesignDraft } from "@/lib/design";
 import { decodeOrderLayers, orderLayerIds, orderLayerPath } from "@/lib/order-layers";
-import { productionNames } from "@/lib/production-layout";
+import { productionNameRows } from "@/lib/production-layout";
 import { sendOrderPayload } from "@/lib/order-transfer-client";
 
 type Order = { id: string; updated_at: string; cup_quantity: number; design: DesignDraft; image_path: string };
@@ -57,11 +57,11 @@ async function responseError(response: Response, fallback: string) {
 }
 
 type ProductionActionProps = { db: SupabaseClient; disabled: boolean } & (
-  | { order: Order; hasChanges: () => boolean; onUploaded: () => void }
-  | { order?: undefined; hasChanges?: undefined; onUploaded?: undefined }
+  | { order: Order; hasChanges: () => boolean; onUploaded: (cleanupPending: boolean) => void; onPickerVisibilityChange?: (open: boolean) => void }
+  | { order?: undefined; hasChanges?: undefined; onUploaded?: undefined; onPickerVisibilityChange?: undefined }
 );
 
-export function ProductionAction({ db, order, disabled, hasChanges, onUploaded }: ProductionActionProps) {
+export function ProductionAction({ db, order, disabled, hasChanges, onUploaded, onPickerVisibilityChange }: ProductionActionProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const running = useRef(false);
   const [progress, setProgress] = useState("");
@@ -101,8 +101,8 @@ export function ProductionAction({ db, order, disabled, hasChanges, onUploaded }
     void action("Comprobando Google Drive…", async () => {
       if (hasChanges?.()) throw new Error("Guardá los datos del pedido antes de pasarlo a producción.");
       if (order) {
-        const names = productionNames(restoreDraftStartMode(order.design), order.cup_quantity);
-        setSummary({ total: names.length, named: names.filter(Boolean).length });
+        const names = productionNameRows(restoreDraftStartMode(order.design), order.cup_quantity);
+        setSummary({ total: names.length, named: names.filter(row => row.name).length });
       }
       await refreshConnection();
     });
@@ -118,6 +118,7 @@ export function ProductionAction({ db, order, disabled, hasChanges, onUploaded }
       .setOrigin(window.location.origin).addView(view).setCallback(event => {
         if (event.action !== "picked" && event.action !== "cancel") return;
         setPickerOpen(false);
+        onPickerVisibilityChange?.(false);
         dialog.current?.showModal();
         if (event.action === "cancel") return;
         if (event.docs?.[0]?.id !== config.folderId) { setError("Elegí la carpeta de destino configurada."); return; }
@@ -125,15 +126,20 @@ export function ProductionAction({ db, order, disabled, hasChanges, onUploaded }
       }).build();
     // A modal dialog would trap input before it reached Google's picker iframe.
     dialog.current?.close();
+    onPickerVisibilityChange?.(true);
     try { widget.setVisible(true); setPickerOpen(true); }
-    catch (error) { dialog.current?.showModal(); throw error; }
+    catch (error) {
+      onPickerVisibilityChange?.(false);
+      dialog.current?.showModal();
+      throw error;
+    }
   }
 
   async function produce() {
     if (!order) return;
     if (hasChanges?.()) throw new Error("Guardá los datos del pedido antes de pasarlo a producción.");
     const draft = restoreDraftStartMode(order.design);
-    const names = productionNames(draft, order.cup_quantity);
+    const names = productionNameRows(draft, order.cup_quantity);
     const auth = await headers();
     let assets = {};
     if (orderLayerIds(draft).length) {
@@ -155,8 +161,9 @@ export function ProductionAction({ db, order, disabled, hasChanges, onUploaded }
       body: new Blob([Uint8Array.from(pdf)], { type: "application/pdf" }),
     });
     if (!response.ok) throw await responseError(response, "No pudimos guardar el PDF en Google Drive.");
+    const result = await response.json().catch(() => null);
     dialog.current?.close();
-    onUploaded?.();
+    onUploaded?.(result?.cleanupPending === true);
   }
 
   return <>
@@ -176,6 +183,7 @@ export function ProductionAction({ db, order, disabled, hasChanges, onUploaded }
         </div>
       </header>
       <div className="production-body">
+        {order && <p className="order-history-help">Se conservará el diseño vigente y se eliminarán sus versiones anteriores al pasar a producción.</p>}
         {summary.total > 0 && <dl className="production-summary" aria-label="Resumen del PDF">
           <div><dt>{summary.total === 1 ? "Página" : "Páginas"}</dt><dd>{summary.total}</dd></div>
           <div><dt>Con nombre</dt><dd>{summary.named}</dd></div>

@@ -9,7 +9,9 @@ import { PieceIcon } from "@/components/designer/piece-icon";
 import { PhoneCountryPicker } from "@/components/designer/phone-country-picker";
 import { OrderNames, OrderQuantity } from "@/components/designer/order-fields";
 import { ProductionAction } from "@/components/production-action";
+import { ProductionAdjustments } from "@/components/production-adjustments";
 import { ProductionShare } from "@/components/production-share";
+import { OrderDesignHistory, retryOrderHistoryCleanup } from "@/components/order-design-history";
 import { productionComboLabels, type ProductionCombo } from "@/lib/production-combo";
 import { sendOrderPayload } from "@/lib/order-transfer-client";
 import cupFront from "../../../public/vaso-frente.png";
@@ -17,7 +19,7 @@ import logo from "../../../public/logo-vasoguira.png";
 import "./login.css";
 import "./dashboard.css";
 const Designer = dynamic(() => import("@/components/designer/designer-workspace").then(m => m.DesignerWorkspace), { ssr: false });
-import { createPieceId, getNames, hasStudentNamePlacement, isContactComplete, isCupQuantity, minCupQuantity, orderNamesDraft, type DesignDraft } from "@/lib/design";
+import { createPieceId, getNames, hasStudentNamePlacement, isContactComplete, isCupQuantity, minCupQuantity, nameFields, orderNamesDraft, type DesignDraft } from "@/lib/design";
 import { adminEmail, canAccessAdmin } from "@/lib/admin-access";
 import { orderTemplateSuffix } from "@/lib/order-preview";
 import { orderNumber, orderReference, orderUuid, publicDesignHref } from "@/lib/order-reference";
@@ -151,19 +153,20 @@ export default function AdminPage() {
   const detailId = detail?.id;
   const detailDirty = useRef(false);
   const updates = useRef<BroadcastChannel | null>(null);
-  const detailRef = useRef<HTMLElement>(null);
+  const detailRef = useRef<HTMLDialogElement>(null);
   const detailScrollRef = useRef<HTMLDivElement>(null);
   const editDesignLink = useRef<HTMLAnchorElement>(null);
   const listRef = useRef<HTMLElement>(null);
   const filtersRef = useRef<HTMLFormElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
   const selectedRow = useRef<HTMLButtonElement>(null);
-  const keyboardSelection = useRef(false);
+  const [detailPickerOpen, setDetailPickerOpen] = useState(false);
   const [previewImage, setPreviewImage] = useState<{ url: string; blob: Blob } | null>(null);
   const imageUrl = previewImage?.url;
   const [previewFailed, setPreviewFailed] = useState(false);
   const [editArtwork, setEditArtwork] = useState<ArtworkLoad>();
   const [revision, setRevision] = useState(0);
+  const [productionShareRevision, setProductionShareRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteSelection, setDeleteSelection] = useState<DeleteSelection | null>(null);
@@ -302,6 +305,7 @@ export default function AdminPage() {
       setListLoading(true);
       if (ids.includes(detailId) && !detailDirty.current) {
         setPreviewFailed(false);
+        setProductionShareRevision(value => value + 1);
         setRevision(n => n + 1);
       } else {
         setListRequest(n => n + 1);
@@ -409,14 +413,24 @@ export default function AdminPage() {
     if (resultsRef.current) resultsRef.current.scrollTop = 0;
   }, [page, filters]);
   useEffect(() => {
-    if (!selected || !team) return;
-    const compact = window.matchMedia("(max-width:960px)").matches;
-    if (detailScrollRef.current) detailScrollRef.current.scrollTop = 0;
-    if (compact || keyboardSelection.current) {
-      detailRef.current?.focus({ preventScroll: true });
+    const dialog = detailRef.current;
+    if (!dialog) return;
+    if (!selected || !team || editing) {
+      if (dialog.open) dialog.close();
+      return;
     }
-    keyboardSelection.current = false;
-  }, [selected, team]);
+    if (!dialog.open) dialog.showModal();
+    if (detailScrollRef.current) detailScrollRef.current.scrollTop = 0;
+  }, [selected, team, editing]);
+
+  function showDetailPicker(open: boolean) {
+    setDetailPickerOpen(open);
+    const dialog = detailRef.current;
+    if (!dialog) return;
+    if (open && dialog.open) dialog.close();
+    if (!open && !dialog.open) dialog.showModal();
+  }
+
   function selectOrder(id: string) {
     detailDirty.current = false;
     setDetailTab("diseno");
@@ -430,8 +444,8 @@ export default function AdminPage() {
     window.history.replaceState(null, "", url);
     if (!id) requestAnimationFrame(() => {
       const row = selectedRow.current;
-      if (row?.isConnected) row.focus();
-      else listRef.current?.focus();
+      if (row?.isConnected && !row.disabled) row.focus({ preventScroll: true });
+      else listRef.current?.focus({ preventScroll: true });
     });
   }
   function applyFilters(next: typeof initialFilters) {
@@ -540,7 +554,7 @@ export default function AdminPage() {
         return;
       }
       const design = {
-        ...detail.design, names: hasNamePlacement ? orderNames.submitted : detail.design.names,
+        ...detail.design, ...(hasNamePlacement ? { names: orderNames.submitted, nameDetails: orderNames.nameDetails } : {}),
         cupQuantity, customerName: detail.customer_name.trim(), customerPhone: phone, customerPhoneCountry: phoneFields.country,
       };
       if (!isContactComplete(design) || orderNames.invalid) {
@@ -555,11 +569,18 @@ export default function AdminPage() {
     try {
       const { data, error } = await db.from("design_orders").update(changes).eq("id", detail.id)
         .eq("status", detail.status).eq("updated_at", detail.updated_at).select("id,status,updated_at").single();
+      if (error?.message.startsWith("Terminá de guardar el ajuste")) {
+        openDetailTab("pedido");
+        setActionAlert({ kind: "warning", message: error.message });
+        return;
+      }
       if (error || !data) throw new Error("order update failed");
       setDetail({ ...detail, ...changes, status: data.status, updated_at: data.updated_at });
       setPendingStatus(null);
       setNameEntry("");
-      setActionAlert({ kind: "success", message: statusOnly ? "Estado actualizado." : "Cambios guardados." });
+      const cleaned = !isProtectedOrder(data.status) || await retryOrderHistoryCleanup(db, detail.id).catch(() => false);
+      setActionAlert(cleaned ? { kind: "success", message: statusOnly ? "Estado actualizado." : "Cambios guardados." }
+        : { kind: "warning", message: "Estado actualizado. Quedó pendiente limpiar las versiones anteriores." });
       setListLoading(true); setPreviewFailed(false); setRevision(n => n + 1);
       updates.current?.postMessage(detail.id);
     } catch {
@@ -655,7 +676,7 @@ export default function AdminPage() {
   const statusDisabled = busy || Boolean(detail?.deletion_pending) || detail?.status === "completado";
   const writeDisabled = statusDisabled || protectedOrder;
   const hasNamePlacement = Boolean(detail && hasStudentNamePlacement(detail.design));
-  const orderNames = orderNamesDraft(getNames(detail?.design.names ?? ""), hasNamePlacement ? nameEntry : "");
+  const orderNames = orderNamesDraft(getNames(detail?.design.names ?? ""), hasNamePlacement ? nameEntry : "", detail?.design.nameDetails);
   const floatingAlert = <AdminActionAlert alert={actionAlert} dismiss={setActionAlert} />;
   if (team && editing && detail && canEdit && canLoadEditor && db) return <>
     <Designer teamEdit={{
@@ -720,7 +741,7 @@ export default function AdminPage() {
   );
   return (
     <main className="orders-admin">
-      <header className="orders-header">
+      <header className="orders-header" inert={detailPickerOpen}>
         <div className="orders-frame orders-header-inner">
           <Link href="/" aria-label="Vaso Güira, inicio"><Image src={logo} alt="" sizes="106px" /></Link>
           <div className="orders-header-actions">
@@ -733,7 +754,7 @@ export default function AdminPage() {
           </div>
         </div>
       </header>
-      <div className="orders-frame orders-content">
+      <div className="orders-frame orders-content" inert={detailPickerOpen}>
         <div className="orders-content-header">
           <div className="orders-list-heading">
             <h1>Diseños recibidos</h1>
@@ -747,7 +768,7 @@ export default function AdminPage() {
           </div>
         </div>
         {!selected && error && <p className="orders-feedback orders-page-feedback" role="alert"><PieceIcon name="Advertencia" />{error}</p>}
-        <div className="orders-workspace" data-detail-open={Boolean(selected)}>
+        <div className="orders-workspace">
           <section ref={listRef} tabIndex={-1} className="orders-list-panel" aria-label="Listado de diseños">
             <form ref={filtersRef} className="orders-filters" onSubmit={e => {
               e.preventDefault();
@@ -833,10 +854,9 @@ export default function AdminPage() {
                           });
                         }} />
                     </label>
-                    <button type="button" className="orders-row" aria-controls="orders-detail-panel" aria-pressed={detailId === order.id || selected === orderReference(order.order_number)} disabled={busy || listLoading} onClick={e => {
+                    <button type="button" className="orders-row" aria-haspopup="dialog" aria-controls="orders-detail-panel" aria-expanded={detailId === order.id || selected === orderReference(order.order_number)} disabled={busy || listLoading} onClick={e => {
                       if (selected === orderReference(order.order_number)) return;
                       selectedRow.current = e.currentTarget;
-                      keyboardSelection.current = e.detail === 0;
                       selectOrder(orderReference(order.order_number));
                     }}>
                       <span className="orders-contact">
@@ -862,159 +882,198 @@ export default function AdminPage() {
               </div>}
             </div>
           </section>
-          <section id="orders-detail-panel" ref={detailRef} tabIndex={-1} className="orders-detail" aria-labelledby="team-order-title">
-            <div className="orders-detail-header">
-              <h2 id="team-order-title">{detail ? orderReference(detail.order_number) : "Detalle del pedido"}</h2>
-              {selected && <button type="button" className="orders-button orders-close" disabled={busy} aria-label="Cerrar detalle" onClick={() => selectOrder("")}><PieceIcon name="Cerrar" /></button>}
-            </div>
-            {detail && detailStatus && <span className="orders-state orders-status-control" data-state={detailStatus.value}>
-              <PieceIcon name={detailStatus.icon} />
-              <select className="orders-status-picker" aria-label="Estado del pedido" disabled={statusDisabled} value={detailStatus.value} onChange={event => {
-                detailDirty.current = true;
-                const next = event.target.value as OrderStatus;
-                setPendingStatus(next === detail.status ? null : next);
-              }}>
-                {orderStatuses.filter(({ value }) => canSelectOrderStatus(detail.status, value))
-                  .map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
-              </select>
-              <PieceIcon name="Siguiente" />
-            </span>}
-            {detail && !detail.deletion_pending && <div className="orders-detail-tabs" role="tablist" aria-label="Secciones del pedido"
-              onKeyDown={event => {
-                const key = event.key;
-                if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) return;
-                event.preventDefault();
-                const next = key === "Home" ? "diseno" : key === "End" ? "pedido" : detailTab === "diseno" ? "pedido" : "diseno";
-                openDetailTab(next);
-                event.currentTarget.querySelector<HTMLButtonElement>(`#orders-tab-${next}`)?.focus();
-              }}>
-              {detailTabs.map(({ id, label, icon }) => <button key={id} id={`orders-tab-${id}`} type="button"
-                role="tab" aria-selected={detailTab === id} tabIndex={detailTab === id ? 0 : -1}
-                aria-controls={`orders-pane-${id}`} onClick={() => openDetailTab(id)}>
-                <PieceIcon name={icon} />{label}
-              </button>)}
-            </div>}
-            <div ref={detailScrollRef} className="orders-detail-scroll">
-              {selected && error && <p className="orders-feedback" role="alert"><PieceIcon name="Advertencia" />{error}</p>}
-              {selected && !detail && !error && <p className="orders-detail-placeholder" role="status">Cargando pedido…</p>}
-              {!selected && <div className="orders-detail-placeholder">
-                <span className="orders-empty-icon"><PieceIcon name="Capa" /></span>
-                <strong>Seleccioná un diseño</strong>
-                <p>Acá vas a ver la plantilla y los datos del pedido.</p>
-              </div>}
-              {detail && <>
-                {!detail.deletion_pending && <div id="orders-pane-diseno" role="tabpanel" aria-labelledby="orders-tab-diseno"
-                  hidden={detailTab !== "diseno"}>
-                  <div className="orders-detail-preview">
-                    <dl className="orders-metadata">
-                      <div><dt>Creado</dt><dd><time dateTime={detail.created_at}>{dateFormatter.format(new Date(detail.created_at))}</time></dd></div>
-                      <div><dt>Última edición</dt><dd><time dateTime={detail.updated_at}>{dateFormatter.format(new Date(detail.updated_at))}</time></dd></div>
-                    </dl>
-                    {isProtectedOrder(detail.status) && detail.production_file_id && <p className="orders-design-name">
-                      <strong>Combo de producción</strong> · {detail.production_combo ? productionComboLabels[detail.production_combo] : "Sin combo"}
-                    </p>}
-                    <div className="orders-preview-stage" aria-busy={Boolean(hasStoredTemplate && !imageUrl && !previewFailed)}>
-                      {imageUrl ? <Image src={imageUrl} alt="Plantilla plana del diseño" width={672} height={560} unoptimized onError={() => { setPreviewImage(null); setPreviewFailed(true); }} />
-                        : hasStoredTemplate && !previewFailed ? <p role="status">Cargando plantilla…</p>
-                          : <FlatPreview draft={detail.design} images={noPreviewImages} logoUrl={null} flatOnly />}
-                    </div>
-                    {!imageUrl && (!hasStoredTemplate || previewFailed) &&
-                      Object.values(detail.design.pieces).some(piece => piece.asset && !piece.hidden) &&
-                      <p className="orders-design-name">La plantilla reconstruida puede omitir imágenes originales que no están disponibles.</p>}
-                    <div className="orders-design-tools" role="group" aria-label="Acciones del diseño">
-                      {db && canProduce ? <ProductionAction key={detail.id} db={db} order={detail}
-                        disabled={writeDisabled || deleting} hasChanges={() => detailDirty.current} onUploaded={() => {
-                          editDesignLink.current?.focus({ preventScroll: true });
-                          updates.current?.postMessage(detail.id);
-                          setListLoading(true); setRevision(value => value + 1);
-                          setActionAlert({ kind: "success", message: "PDF guardado en Drive. El pedido pasó a producción." });
-                        }} /> : detail.production_folder_id && <a className="orders-button" target="_blank" rel="noopener noreferrer"
-                        href={`https://drive.google.com/drive/folders/${encodeURIComponent(detail.production_folder_id)}`}>
-                        <PieceIcon name="Carpeta" />Abrir carpeta en Drive
-                      </a>}
-                      {canEdit && <Link ref={editDesignLink} className="orders-button" href={`/admin?id=${orderReference(detail.order_number)}&editar=1`}
-                        target="_blank" rel="noopener noreferrer">
-                        <PieceIcon name="Editar" />Editar diseño
-                      </Link>}
-                      {publicViewHref && <button type="button" className="orders-button" disabled={busy || deleting}
-                        onClick={() => void copyDesignLink(publicViewHref)}>
-                        <PieceIcon name="Duplicar" />Copiar enlace del diseño
-                      </button>}
-                      {db && detailTab === "diseno" && isProtectedOrder(detail.status) && detail.production_folder_id && detail.production_file_id &&
-                        <ProductionShare key={detail.id + detail.production_folder_id} db={db} id={detail.id}
-                          disabled={busy || deleting} image={previewImage}
-                          imagePending={Boolean(hasStoredTemplate && !imageUrl && !previewFailed)}
-                          savedCombo={detail.production_combo} canChooseCombo={detail.status === "en_produccion"}
-                          onSaved={combo => {
-                            setDetail(current => current?.id === detail.id ? { ...current, production_combo: combo } : current);
-                            updates.current?.postMessage(detail.id);
-                            setActionAlert({ kind: "success", message: "Selección registrada en el pedido." });
-                          }}
-                          onCopied={() => setActionAlert({ kind: "success", message: "Mensaje del pedido copiado." })} />}
-                    </div>
-                  </div>
-                </div>}
-                <div id="orders-pane-pedido" role={detail.deletion_pending ? undefined : "tabpanel"}
-                  aria-labelledby={detail.deletion_pending ? undefined : "orders-tab-pedido"}
-                  hidden={!detail.deletion_pending && detailTab !== "pedido"}>
-                  <form id="orders-detail-form" className="orders-detail-form" onChange={() => { detailDirty.current = true; }} onSubmit={e => { e.preventDefault(); void save(); }}>
-                    <section className="orders-form-section" aria-labelledby="orders-contact-title">
-                      <h3 id="orders-contact-title">Contacto</h3>
-                      <label>Nombre del contacto<input disabled={writeDisabled} value={detail.customer_name} maxLength={100} onChange={e => setDetail({ ...detail, customer_name: e.target.value })} /></label>
-                      <fieldset className="order-phone orders-detail-phone" disabled={writeDisabled}>
-                        <legend>WhatsApp</legend>
-                        <PhoneCountryPicker country={phoneFields.country} onSelect={country => {
-                          detailDirty.current = true;
-                          setPhoneFields(fields => ({ ...fields, country }));
-                        }} />
-                        <label className="order-phone-number">Número con código de área
-                          <input type="tel" autoComplete="tel-national" maxLength={30} value={phoneFields.number}
-                            placeholder={phoneFields.country === defaultPhoneCountry ? "Ej.: 9 351 555 0123" : undefined}
-                            onChange={e => setPhoneFields({ ...phoneFields, number: e.target.value })}
-                            onPaste={e => {
-                              const value = e.clipboardData.getData("text").trim();
-                              if (!/^(?:\+|00)/.test(value)) return;
-                              const pasted = contactPhoneFields(value);
-                              if (pasted.number === value) return;
-                              e.preventDefault();
-                              detailDirty.current = true;
-                              setPhoneFields(pasted);
-                            }} />
-                        </label>
-                      </fieldset>
-                    </section>
-                    <section className="orders-form-section" aria-labelledby="orders-personalization-title">
-                      <h3 id="orders-personalization-title">Vasos y personalización</h3>
-                      <OrderQuantity value={quantityEntry} onChange={setQuantityEntry} disabled={writeDisabled} nameCount={orderNames.count} />
-                      <OrderNames key={detail.id} model={orderNames} entry={nameEntry} onEntryChange={setNameEntry}
-                        onChange={names => {
-                          detailDirty.current = true;
-                          setDetail({ ...detail, design: { ...detail.design, names } });
-                        }} disabled={writeDisabled} unavailable={!hasNamePlacement}
-                        unavailableDescription="El diseño se guardó sin ubicar el nombre del alumno. Podés consultar por WhatsApp si desean personalizar los vasos." />
-                    </section>
-                  </form>
-                </div>
-              </>}
-            </div>
-            {detail?.status === "en_produccion" && !detail.deletion_pending && <div className="orders-form-actions" role="group" aria-label="Acciones del pedido">
-              <button type="button" className="orders-button orders-primary" disabled={busy || !pendingStatus} onClick={() => void save(true)}>
-                <PieceIcon name="Guardar" />{busy ? "Guardando…" : "Guardar estado"}
-              </button>
-            </div>}
-            {detail && canDeleteOrder(detail.status) && <div className="orders-form-actions" role="group" aria-label="Acciones del pedido">
-              <button type="button" className="orders-button orders-delete-trigger" disabled={busy || deleting} aria-haspopup="dialog"
-                onClick={() => confirmDeletion({ kind: "single", orders: [detail] })}>
-                <PieceIcon name="Eliminar" />{detail.deletion_pending ? "Reintentar eliminación" : "Eliminar diseño"}
-              </button>
-              {!protectedOrder && <button type="submit" form="orders-detail-form" className="orders-button orders-primary"
-                disabled={writeDisabled || !isCupQuantity(Number(quantityEntry), orderNames.count) || orderNames.invalid}>
-                <PieceIcon name="Guardar" />{busy ? "Guardando…" : "Guardar cambios"}
-              </button>}
-            </div>}
-          </section>
         </div>
       </div>
+      <dialog id="orders-detail-panel" ref={detailRef} className="orders-detail" aria-labelledby="team-order-title"
+        onCancel={event => {
+          if (event.target !== event.currentTarget) return;
+          event.preventDefault();
+          if (!busy && !deleting) selectOrder("");
+        }}>
+        <div className="orders-detail-header">
+          <h2 id="team-order-title">{detail ? orderReference(detail.order_number) : "Detalle del pedido"}</h2>
+          {selected && <button type="button" className="orders-button orders-close" disabled={busy || deleting} aria-label="Cerrar detalle" onClick={() => selectOrder("")}><PieceIcon name="Cerrar" /></button>}
+        </div>
+        {detail && detailStatus && <span className="orders-state orders-status-control" data-state={detailStatus.value}>
+          <PieceIcon name={detailStatus.icon} />
+          <select className="orders-status-picker" aria-label="Estado del pedido" disabled={statusDisabled} value={detailStatus.value} onChange={event => {
+            detailDirty.current = true;
+            const next = event.target.value as OrderStatus;
+            setPendingStatus(next === detail.status ? null : next);
+          }}>
+            {orderStatuses.filter(({ value }) => canSelectOrderStatus(detail.status, value))
+              .map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+          </select>
+          <PieceIcon name="Siguiente" />
+        </span>}
+        {detail && !detail.deletion_pending && <div className="orders-detail-tabs" role="tablist" aria-label="Secciones del pedido"
+          onKeyDown={event => {
+            const key = event.key;
+            if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) return;
+            event.preventDefault();
+            const next = key === "Home" ? "diseno" : key === "End" ? "pedido" : detailTab === "diseno" ? "pedido" : "diseno";
+            openDetailTab(next);
+            event.currentTarget.querySelector<HTMLButtonElement>(`#orders-tab-${next}`)?.focus();
+          }}>
+          {detailTabs.map(({ id, label, icon }) => <button key={id} id={`orders-tab-${id}`} type="button"
+            role="tab" aria-selected={detailTab === id} tabIndex={detailTab === id ? 0 : -1}
+            aria-controls={`orders-pane-${id}`} onClick={() => openDetailTab(id)}>
+            <PieceIcon name={icon} />{label}
+          </button>)}
+        </div>}
+        <div ref={detailScrollRef} className="orders-detail-scroll">
+          {selected && error && <p className="orders-feedback" role="alert"><PieceIcon name="Advertencia" />{error}</p>}
+          {selected && !detail && !error && <p className="orders-detail-placeholder" role="status">Cargando pedido…</p>}
+          {detail && <>
+            {!detail.deletion_pending && <div id="orders-pane-diseno" role="tabpanel" aria-labelledby="orders-tab-diseno"
+              hidden={detailTab !== "diseno"}>
+              <div className="orders-detail-preview">
+                <div className="orders-design-summary">
+                  <dl className="orders-metadata">
+                    <div><dt>Creado</dt><dd><time dateTime={detail.created_at}>{dateFormatter.format(new Date(detail.created_at))}</time></dd></div>
+                    <div><dt>Última edición</dt><dd><time dateTime={detail.updated_at}>{dateFormatter.format(new Date(detail.updated_at))}</time></dd></div>
+                  </dl>
+                  {isProtectedOrder(detail.status) && detail.production_file_id && <p className="orders-design-name">
+                    <strong>Combo de producción</strong> · {detail.production_combo ? productionComboLabels[detail.production_combo] : "Sin combo"}
+                  </p>}
+                </div>
+                <div className="orders-preview-media">
+                  <div className="orders-preview-stage" aria-busy={Boolean(hasStoredTemplate && !imageUrl && !previewFailed)}>
+                    {imageUrl ? <Image src={imageUrl} alt="Plantilla plana del diseño" width={672} height={560} unoptimized onError={() => { setPreviewImage(null); setPreviewFailed(true); }} />
+                      : hasStoredTemplate && !previewFailed ? <p role="status">Cargando plantilla…</p>
+                        : <FlatPreview draft={detail.design} images={noPreviewImages} logoUrl={null} flatOnly />}
+                  </div>
+                  {!imageUrl && (!hasStoredTemplate || previewFailed) &&
+                    Object.values(detail.design.pieces).some(piece => piece.asset && !piece.hidden) &&
+                    <p className="orders-design-name">La plantilla reconstruida puede omitir imágenes originales que no están disponibles.</p>}
+                </div>
+                <div className="orders-design-tools" role="group" aria-label="Acciones del diseño">
+                  {db && canProduce ? <ProductionAction key={`production-${detail.id}`} db={db} order={detail} onPickerVisibilityChange={showDetailPicker}
+                    disabled={writeDisabled || deleting} hasChanges={() => detailDirty.current} onUploaded={cleanupPending => {
+                      editDesignLink.current?.focus({ preventScroll: true });
+                      updates.current?.postMessage(detail.id);
+                      setListLoading(true); setRevision(value => value + 1);
+                      setActionAlert(cleanupPending
+                        ? { kind: "warning", message: "PDF guardado en Drive. Quedó pendiente limpiar las versiones anteriores." }
+                        : { kind: "success", message: "PDF guardado en Drive. El pedido pasó a producción." });
+                    }} /> : detail.production_folder_id && <a className="orders-button" target="_blank" rel="noopener noreferrer"
+                    href={`https://drive.google.com/drive/folders/${encodeURIComponent(detail.production_folder_id)}`}>
+                    <PieceIcon name="Carpeta" />Abrir carpeta en Drive
+                  </a>}
+                  {canEdit && <Link ref={editDesignLink} className="orders-button" href={`/admin?id=${orderReference(detail.order_number)}&editar=1`}
+                    target="_blank" rel="noopener noreferrer">
+                    <PieceIcon name="Editar" />Editar diseño
+                  </Link>}
+                  {publicViewHref && <button type="button" className="orders-button" disabled={busy || deleting}
+                    onClick={() => void copyDesignLink(publicViewHref)}>
+                    <PieceIcon name="Duplicar" />Copiar enlace del diseño
+                  </button>}
+                  {db && detailTab === "diseno" && <OrderDesignHistory key={`history-${detail.id}`} db={db} id={detail.id}
+                    updatedAt={detail.updated_at} locked={isProtectedOrder(detail.status)} disabled={busy || deleting}
+                    hasChanges={() => detailDirty.current}
+                    restored={cleanupPending => {
+                      updates.current?.postMessage(detail.id);
+                      setListLoading(true); setPreviewFailed(false); setRevision(value => value + 1);
+                      setActionAlert(cleanupPending
+                        ? { kind: "warning", message: "Versión restaurada. Quedaron archivos históricos pendientes de limpiar." }
+                        : { kind: "success", message: "Versión restaurada." });
+                    }}
+                    cleanupFinished={complete => setActionAlert(complete
+                      ? { kind: "success", message: "Versiones anteriores eliminadas." }
+                      : { kind: "warning", message: "Quedaron archivos históricos pendientes. Podés reintentar la limpieza." })} />}
+                  {db && detailTab === "diseno" && isProtectedOrder(detail.status) && detail.production_folder_id && detail.production_file_id &&
+                    <ProductionShare key={detail.id + detail.production_folder_id + productionShareRevision} db={db} id={detail.id}
+                      disabled={busy || deleting} image={previewImage}
+                      imagePending={Boolean(hasStoredTemplate && !imageUrl && !previewFailed)}
+                      savedCombo={detail.production_combo} canChooseCombo={detail.status === "en_produccion"}
+                      onSaved={combo => {
+                        setDetail(current => current?.id === detail.id ? { ...current, production_combo: combo } : current);
+                        updates.current?.postMessage(detail.id);
+                        setActionAlert({ kind: "success", message: "Selección registrada en el pedido." });
+                      }}
+                      onCopied={() => setActionAlert({ kind: "success", message: "Mensaje del pedido copiado." })} />}
+                </div>
+              </div>
+            </div>}
+            <div id="orders-pane-pedido" role={detail.deletion_pending ? undefined : "tabpanel"}
+              aria-labelledby={detail.deletion_pending ? undefined : "orders-tab-pedido"}
+              hidden={!detail.deletion_pending && detailTab !== "pedido"}>
+              <form id="orders-detail-form" className="orders-detail-form" onChange={() => { if (!protectedOrder) detailDirty.current = true; }} onSubmit={e => { e.preventDefault(); void save(); }}>
+                <section className="orders-form-section" aria-labelledby="orders-contact-title">
+                  <h3 id="orders-contact-title">Contacto</h3>
+                  <label>Nombre del contacto<input disabled={writeDisabled} value={detail.customer_name} maxLength={100} onChange={e => setDetail({ ...detail, customer_name: e.target.value })} /></label>
+                  <fieldset className="order-phone orders-detail-phone" disabled={writeDisabled}>
+                    <legend>WhatsApp</legend>
+                    <PhoneCountryPicker country={phoneFields.country} onSelect={country => {
+                      detailDirty.current = true;
+                      setPhoneFields(fields => ({ ...fields, country }));
+                    }} />
+                    <label className="order-phone-number">Número con código de área
+                      <input type="tel" autoComplete="tel-national" maxLength={30} value={phoneFields.number}
+                        placeholder={phoneFields.country === defaultPhoneCountry ? "Ej.: 9 351 555 0123" : undefined}
+                        onChange={e => setPhoneFields({ ...phoneFields, number: e.target.value })}
+                        onPaste={e => {
+                          const value = e.clipboardData.getData("text").trim();
+                          if (!/^(?:\+|00)/.test(value)) return;
+                          const pasted = contactPhoneFields(value);
+                          if (pasted.number === value) return;
+                          e.preventDefault();
+                          detailDirty.current = true;
+                          setPhoneFields(pasted);
+                        }} />
+                    </label>
+                  </fieldset>
+                </section>
+                <section className="orders-form-section" aria-labelledby="orders-personalization-title">
+                  <h3 id="orders-personalization-title">Vasos y personalización</h3>
+                  {db && protectedOrder && detail.production_folder_id && detail.production_file_id && !detail.deletion_pending
+                    ? <ProductionAdjustments key={detail.id + detail.status} db={db} order={detail} disabled={busy || deleting}
+                      refresh={productionShareRevision}
+                      onSaved={(kind, reopened) => {
+                        setProductionShareRevision(value => value + 1);
+                        updates.current?.postMessage(detail.id);
+                        if (reopened) {
+                          setListLoading(true);
+                          setRevision(value => value + 1);
+                          openDetailTab("diseno");
+                        }
+                        setActionAlert({ kind: "success", message: reopened ? "PDF adicional guardado en Drive. El pedido volvió a producción."
+                          : kind === "add" ? "PDF adicional guardado en Drive." : "PDF principal actualizado en Drive." });
+                      }} />
+                    : <>
+                  <OrderQuantity value={quantityEntry} onChange={setQuantityEntry} disabled={writeDisabled} nameCount={orderNames.count} />
+                  <OrderNames key={detail.id} model={orderNames} entry={nameEntry} onEntryChange={setNameEntry}
+                    onChange={rows => {
+                      detailDirty.current = true;
+                      if (rows.length > orderNames.rows.length) {
+                        setQuantityEntry(current => Number(current) < rows.length ? String(rows.length) : current);
+                      }
+                      setDetail({ ...detail, design: { ...detail.design, ...nameFields(rows) } });
+                    }} disabled={writeDisabled} unavailable={!hasNamePlacement}
+                    unavailableDescription="El diseño se guardó sin ubicar el nombre del alumno. Podés consultar por WhatsApp si desean personalizar los vasos." />
+                    </>}
+                </section>
+              </form>
+            </div>
+          </>}
+        </div>
+        {selected && <div className="orders-detail-alerts">{floatingAlert}</div>}
+        {detail && (canDeleteOrder(detail.status) || (detail.status === "en_produccion" && !detail.deletion_pending)) &&
+          <footer className="orders-form-actions" role="group" aria-label="Acciones del pedido">
+            {canDeleteOrder(detail.status) && <button type="button" className="orders-button orders-delete-trigger"
+              disabled={busy || deleting} aria-haspopup="dialog" onClick={() => confirmDeletion({ kind: "single", orders: [detail] })}>
+              <PieceIcon name="Eliminar" /><span>{detail.deletion_pending ? "Reintentar eliminación" : "Eliminar diseño"}</span>
+            </button>}
+            {detail.status === "en_produccion" && <button type="button" className="orders-button orders-primary"
+              disabled={busy || !pendingStatus} onClick={() => void save(true)}>
+              <PieceIcon name="Guardar" /><span>{busy ? "Guardando…" : "Guardar estado"}</span>
+            </button>}
+            {!protectedOrder && <button type="submit" form="orders-detail-form" className="orders-button orders-primary"
+              disabled={writeDisabled || !isCupQuantity(Number(quantityEntry), orderNames.count) || orderNames.invalid}>
+              <PieceIcon name="Guardar" /><span>{busy ? "Guardando…" : "Guardar cambios"}</span>
+            </button>}
+          </footer>}
+      </dialog>
       <dialog ref={deleteDialog} className="orders-delete-dialog" aria-labelledby="orders-delete-title" aria-describedby="orders-delete-description"
         onCancel={event => { if (deleting) event.preventDefault(); }}>
         <span className="orders-delete-icon"><PieceIcon name="Eliminar" /></span>
@@ -1035,7 +1094,7 @@ export default function AdminPage() {
         </div>
         <AdminActionAlert alert={deleteAlert} dismiss={setDeleteAlert} />
       </dialog>
-      {floatingAlert}
+      {!selected && floatingAlert}
     </main>
   );
 }

@@ -2,8 +2,16 @@ import countries from "flag-icons/country.json";
 import {type DetailKind} from "./design";
 import {branchVariant, strokeVariants} from "./detail-variants";
 import {bands, botanical} from "./detail-borders";
+import {emojiArtworkUrl} from "./emoji-artwork";
+import {teamArtworkUrl} from "./team-catalog";
 
-export type DetailOption = readonly [name:string,symbol:string];
+export type DetailOption = readonly [name:string,symbol:string,aliases?:string];
+
+export function detailImageUrl(kind: DetailKind, symbol: string) {
+  if (symbol.startsWith("flag:")) return "/flags/" + symbol.slice(5);
+  if (kind === "emoji") return emojiArtworkUrl(symbol);
+  if (kind === "team") return teamArtworkUrl(symbol);
+}
 export const strokes = [
   ["Franja recta","M-64 0H64"],["Franja en V","M-64 -20 0 25 64 -20"],["Franja en W","M-64 -20 -22 25 22 -20 64 25"],
   ["Línea ondulada","M-64 0Q-48 -33 -32 0T0 0T32 0T64 0"],["Pincel ancho","M-64 2Q-30 -5 5 0T64 -2"],

@@ -1,9 +1,9 @@
+import { nameRowLabel, rowsWithDetails } from "../../../../../../lib/name-details";
 import { z } from "zod";
-import { designDraftSchema, restoreDraftStartMode } from "@/lib/design";
+import { loadProductionState } from "@/lib/production-adjustments-server";
 import { orderReference } from "@/lib/order-reference";
 import { isProtectedOrder } from "@/lib/order-status";
 import { productionAdmin, productionResponse as reply } from "@/lib/production-admin";
-import { productionNames } from "@/lib/production-layout";
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -26,11 +26,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     if (exportError) return reply({}, 503);
     if (!exported) return reply({ message: "No encontramos el nombre de la carpeta de producción." }, 404);
 
-    const source = designDraftSchema.safeParse(order.design);
-    if (!source.success) return reply({ message: "No pudimos recuperar los nombres del diseño." }, 409);
-    const draft = restoreDraftStartMode(source.data);
-    const pages = productionNames(draft, order.cup_quantity);
-    const names = pages.filter(Boolean);
+    const { state: { quantity, names, nameDetails, pending, additions, consolidated } } = await loadProductionState(db, id, order);
+    if (pending) return reply({ message: "Terminá de guardar el ajuste de producción antes de compartir el pedido." }, 409);
     const code = orderReference(order.order_number);
     const folderUrl = `https://drive.google.com/drive/folders/${encodeURIComponent(order.production_folder_id)}`;
     const message = [
@@ -38,10 +35,16 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       `Carpeta en Drive: ${exported.folder_name}`,
       folderUrl,
       "",
-      `Vasos: ${pages.length} en total · ${names.length} con nombre · ${pages.length - names.length} sin nombre`,
+      `Vasos: ${quantity} en total · ${names.length} con nombre · ${quantity - names.length} sin nombre`,
       "",
       names.length ? "Nombres para imprimir:" : "Sin nombres para imprimir.",
-      ...names.map((name, index) => `${index + 1}. ${name}`),
+      ...rowsWithDetails(names, nameDetails).map((row, index) => `${index + 1}. ${nameRowLabel(row)}`),
+      ...(consolidated ? ["", "PDF principal actualizado con los vasos que corresponden."] : []),
+      ...additions.flatMap(addition => [
+        "",
+        `Adicional ${addition.revision} · ${addition.quantity} vasos · ${addition.names.length} con nombre · ${addition.quantity - addition.names.length} sin nombre`,
+        ...rowsWithDetails(addition.names, addition.name_details).map((row, index) => `${index + 1}. ${nameRowLabel(row)}`),
+      ]),
     ].join("\n");
     return reply({ code, message });
   } catch {

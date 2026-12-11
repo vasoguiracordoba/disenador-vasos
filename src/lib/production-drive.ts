@@ -113,7 +113,6 @@ export async function reserveDriveIds(token: string): Promise<[string, string]> 
 }
 
 export async function writeProductionPdf(token: string, root: string, folder: string, file: string, folderName: string, reference: string, pdf: Uint8Array<ArrayBuffer>) {
-  const name = reference + ".pdf";
   const flags = "?supportsAllDrives=true";
   const folderResult = await driveFetch(token, api + "/files" + flags, {
     method: "POST", headers: { "Content-Type": "application/json" },
@@ -128,21 +127,44 @@ export async function writeProductionPdf(token: string, root: string, folder: st
       throw new DriveError("La carpeta del pedido fue movida o ya no admite archivos.", 409);
     }
   }
-  const prior = await driveFetch(token, `${api}/files/${file}${flags}&fields=parents,trashed,mimeType`);
-  if (!prior.ok && prior.status !== 404) throw new DriveError("No pudimos comprobar el PDF en Drive.");
-  if (prior.ok) {
-    const meta = await prior.json();
-    if (meta.trashed || meta.mimeType !== "application/pdf" || !meta.parents?.includes(folder)) {
-      throw new DriveError("El PDF reservado fue movido o eliminado de la carpeta.", 409);
-    }
+  await writeProductionFile(token, folder, file, reference + ".pdf", pdf);
+}
+
+async function productionFileExists(token: string, folder: string, file: string) {
+  const prior = await driveFetch(token, `${api}/files/${encodeURIComponent(file)}?supportsAllDrives=true&fields=parents,trashed,mimeType,capabilities(canEdit)`);
+  if (prior.status === 404) return false;
+  if (!prior.ok) throw new DriveError("No pudimos comprobar el PDF en Drive.");
+  const meta = await prior.json();
+  if (meta.trashed || meta.mimeType !== "application/pdf" || !meta.parents?.includes(folder)) {
+    throw new DriveError("El PDF reservado fue movido o eliminado de la carpeta.", 409);
   }
-  const start = await driveFetch(token, uploadApi + "/files" + (prior.ok ? "/" + file : "") + flags + "&uploadType=resumable", {
-    method: prior.ok ? "PATCH" : "POST",
+  if (meta.capabilities?.canEdit === false) throw new DriveError("Drive no permite actualizar el PDF en la carpeta del pedido.", 409);
+  return true;
+}
+
+const missingProductionPdf = "No encontramos el PDF principal en la carpeta del pedido. Recuperalo en Drive antes de reducir los vasos.";
+
+export async function requireProductionPdf(token: string, folder: string, file: string) {
+  if (!await productionFileExists(token, folder, file)) {
+    throw new DriveError(missingProductionPdf, 409);
+  }
+}
+
+export async function writeProductionFile(
+  token: string, folder: string, file: string, name: string, pdf: Uint8Array<ArrayBuffer>,
+  replaceOnly = false, beforeWrite?: () => Promise<void>,
+) {
+  const flags = "?supportsAllDrives=true";
+  const existing = await productionFileExists(token, folder, file);
+  if (replaceOnly && !existing) throw new DriveError(missingProductionPdf, 409);
+  await beforeWrite?.();
+  const start = await driveFetch(token, uploadApi + "/files" + (existing ? "/" + file : "") + flags + "&uploadType=resumable", {
+    method: existing ? "PATCH" : "POST",
     headers: {
       "Content-Type": "application/json", "X-Upload-Content-Type": "application/pdf",
       "X-Upload-Content-Length": String(pdf.byteLength),
     },
-    body: JSON.stringify(prior.ok ? { name } : { id: file, name, mimeType: "application/pdf", parents: [folder] }),
+    body: JSON.stringify(existing ? { name } : { id: file, name, mimeType: "application/pdf", parents: [folder] }),
   });
   const location = start.headers.get("location");
   const target = location ? new URL(location) : null;
@@ -153,4 +175,23 @@ export async function writeProductionPdf(token: string, root: string, folder: st
     method: "PUT", headers: { "Content-Type": "application/pdf" }, body: pdf,
   });
   if (!uploaded.ok || (await uploaded.json()).id !== file) throw new DriveError("Drive no confirmó la carga del PDF.");
+}
+
+export async function productionPdfToTrash(token: string, folder: string, file: string) {
+  const url = api + "/files/" + encodeURIComponent(file) + "?supportsAllDrives=true";
+  const lookup = await driveFetch(token, url + "&fields=parents,trashed,mimeType,capabilities(canTrash)");
+  if (lookup.status === 404) return;
+  if (!lookup.ok) throw new DriveError("No pudimos comprobar un PDF adicional.");
+  const meta = await lookup.json();
+  if (meta.trashed) return;
+  if (!meta.parents?.includes(folder) || meta.mimeType !== "application/pdf" || !meta.capabilities?.canTrash) {
+    throw new DriveError("Drive no permite retirar un PDF adicional de la carpeta del pedido.", 409);
+  }
+
+  return async () => {
+    const removed = await driveFetch(token, url, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ trashed: true }),
+    });
+    if (!removed.ok && removed.status !== 404) throw new DriveError("No pudimos retirar un PDF adicional. Reintentá el ajuste.");
+  };
 }

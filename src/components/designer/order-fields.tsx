@@ -1,7 +1,9 @@
 "use client";
 
 import { useId, useState } from "react";
-import { isCupQuantity, maxCupQuantity, maxOrderNames, maxOrderNamesLength, minimumCupQuantity, parseOrderNameEntry, type orderNamesDraft } from "@/lib/design";
+import { isCupQuantity, maxCupQuantity, maxOrderNames, maxOrderNamesLength, minimumCupQuantity, orderNamesDraft } from "@/lib/design";
+import { NameDetailsPicker, NameRowPreview } from "./name-details-picker";
+import { type NameRow } from "@/lib/name-details";
 import { PieceIcon } from "./piece-icon";
 
 export function OrderQuantity({ value, onChange, disabled, nameCount }: {
@@ -29,7 +31,7 @@ export function OrderNames({ model, entry, onEntryChange, onChange, disabled, un
   model: ReturnType<typeof orderNamesDraft>;
   entry: string;
   onEntryChange: (value: string) => void;
-  onChange: (value: string) => void;
+  onChange: (value: NameRow[]) => void;
   disabled: boolean;
   unavailable?: boolean;
   unavailableDescription?: string;
@@ -40,17 +42,22 @@ export function OrderNames({ model, entry, onEntryChange, onChange, disabled, un
   const [open, setOpen] = useState(initiallyOpen);
   const [bulk, setBulk] = useState(false);
   const [overLimit, setOverLimit] = useState(false);
-  const { names, pending, invalid } = model;
+  const [editingRow, setEditingRow] = useState<number>();
+  const { rows, pendingRows, pending, invalid } = model;
 
-  function add(entries: string[]) {
+  function parseRows(value: string) {
+    return orderNamesDraft([], value).pendingRows;
+  }
+
+  function add(entries: NameRow[]) {
     if (disabled || unavailable || !entries.length) return;
-    const next = [...names, ...entries];
-    const value = next.join("\n");
+    const next = [...rows, ...entries];
+    const value = next.map(row => row.name).join("\n");
     if (next.length > maxOrderNames || value.length > maxOrderNamesLength) {
       setOverLimit(true);
       return;
     }
-    onChange(value);
+    onChange(next);
     onEntryChange("");
     setOverLimit(false);
   }
@@ -62,11 +69,11 @@ export function OrderNames({ model, entry, onEntryChange, onChange, disabled, un
       <small><PieceIcon name="Bloqueado" /> Deshabilitado</small>
     </div>
     <p id={helpId}>{unavailableDescription ?? "Ubicá el nombre del alumno en el diseño para habilitar la lista."}</p>
-    {!!names.length && <ul aria-label="Nombres cargados">{names.map((name, index) => <li key={index}><span>{name}</span></li>)}</ul>}
+    {!!rows.length && <ul aria-label="Nombres cargados">{rows.map((row, index) => <li key={index}><NameRowPreview row={row} /></li>)}</ul>}
   </section>;
 
   return <details className="order-names" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary><span>Nombres para los vasos <small>Opcional</small></span>{names.length > 0 && <span>{names.length}</span>}</summary>
+    <summary><span>Nombres para los vasos <small>Opcional</small></span>{rows.length > 0 && <span>{rows.length}</span>}</summary>
     <div className="order-names-entry-heading">
       <label htmlFor={entryId}>{bulk ? "Lista de nombres" : "Nombre para el vaso"}</label>
       <button className="order-names-mode" type="button" disabled={disabled} onClick={() => {
@@ -84,23 +91,34 @@ export function OrderNames({ model, entry, onEntryChange, onChange, disabled, un
         value={entry} maxLength={maxOrderNamesLength} disabled={disabled}
         onChange={event => { setOverLimit(false); onEntryChange(event.target.value); }}
         onKeyDown={event => {
-          if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); add(pending); }
+          if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); add(pendingRows); }
         }}
         onPaste={event => {
-          const pasted = parseOrderNameEntry(event.clipboardData.getData("text"));
-          if (pasted.length > 1) { event.preventDefault(); add([...pending, ...pasted]); }
+          const pasted = parseRows(event.clipboardData.getData("text"));
+          if (pasted.length > 1) { event.preventDefault(); add([...pendingRows, ...pasted]); }
         }} />}
-      <button type="button" disabled={disabled || !pending.length || invalid} onClick={() => add(pending)}>
+      <button type="button" disabled={disabled || !pending.length || invalid} onClick={() => add(pendingRows)}>
         <PieceIcon name="Agregar" />{bulk ? "Agregar nombres" : "Agregar"}
       </button>
     </div>
     {(overLimit || invalid) && <p className="order-names-error" role="alert">{namesLimitMessage}</p>}
-    {!!names.length && <ul aria-label="Nombres cargados">{names.map((name, index) => <li key={index}>
-      <span>{name}</span>
-      <button type="button" disabled={disabled} aria-label={`Quitar a ${name}`} onClick={() => {
-        setOverLimit(false);
-        onChange(names.filter((_, position) => position !== index).join("\n"));
-      }}><PieceIcon name="Cerrar" /></button>
+    {!!rows.length && <ul aria-label="Nombres cargados">{rows.map((row, index) => <li key={index}>
+      <NameRowPreview row={row} />
+      <div className="order-name-row-actions">
+        <button type="button" className="order-name-detail-trigger" disabled={disabled} aria-haspopup="dialog"
+          aria-label={`${row.detail ? "Cambiar" : "Agregar"} detalle para ${row.name}, fila ${index + 1}`}
+          onClick={() => setEditingRow(index)}>
+          <PieceIcon name="Detalles" /><span>{row.detail ? "Cambiar detalle" : "Agregar detalle"}</span>
+        </button>
+        <button type="button" disabled={disabled} aria-label={`Quitar a ${row.name}`} onClick={() => {
+          setOverLimit(false);
+          onChange(rows.filter((_, position) => position !== index));
+        }}><PieceIcon name="Cerrar" /></button>
+      </div>
     </li>)}</ul>}
+    {editingRow !== undefined && rows[editingRow] && <NameDetailsPicker
+      title={`Detalle para ${rows[editingRow].name}`} name={rows[editingRow].name} current={rows[editingRow].detail}
+      onChange={detail => onChange(rows.map((row, index) => index === editingRow ? { ...row, detail } : row))}
+      onClose={() => setEditingRow(undefined)} />}
   </details>;
 }

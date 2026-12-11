@@ -177,18 +177,6 @@ footer { min-height:100px; background:var(--ink); color:white; display:flex; ali
 }
 .front .metal-handle { left:-22px; border-right:0; }
 .back .metal-handle { right:-22px; border-left:0; }
-.metal-leg {
-  position:absolute;
-  z-index:7;
-  top:139px;
-  width:13px;
-  height:183px;
-  border-radius:7px 7px 2px 2px;
-  background:linear-gradient(90deg,#4e565b 0%,#f5f7f8 38%,#8d969b 62%,#30383e 100%);
-  box-shadow:1px 2px 3px rgba(0,0,0,.32);
-}
-.front .metal-leg { right:21px; transform:rotate(-5deg); }
-.back .metal-leg { left:21px; transform:rotate(5deg); }
 .physical-preview figcaption { position:relative; z-index:8; margin-top:-2px; }
 
 @media (max-width:600px) {

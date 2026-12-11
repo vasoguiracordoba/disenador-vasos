@@ -27,8 +27,10 @@ vi.mock("@/lib/order-edit-session", () => import("../../../lib/order-edit-sessio
 vi.mock("@/lib/order-transfer-server", () => import("../../../lib/order-transfer-server"));
 vi.mock("@/lib/order-transfer-parts", () => import("../../../lib/order-transfer-parts"));
 vi.mock("@/lib/order-images", () => ({ putOrderImage, deleteOrderImage: vi.fn() }));
-const { createClient, putOrderImage, sendGmailNotification } = vi.hoisted(() => ({
+vi.mock("@/lib/order-version-files", () => ({ removeDiscardedOrderVersions }));
+const { createClient, putOrderImage, sendGmailNotification, removeDiscardedOrderVersions } = vi.hoisted(() => ({
   createClient: vi.fn(), putOrderImage: vi.fn(), sendGmailNotification: vi.fn(),
+  removeDiscardedOrderVersions: vi.fn(async () => true),
 }));
 vi.mock("@supabase/supabase-js", () => ({ createClient }));
 vi.mock("next/server", async importOriginal => ({
@@ -176,12 +178,17 @@ it.each([
   expect(response.status).toBe(200);
   expect(update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     design: expect.objectContaining({ headline: "PROMO EDITADA" }),
+    design_revision_source: admin ? "equipo" : "cliente",
   }));
+  const cleanup = vi.mocked(after).mock.calls.at(-1)?.[0];
+  if (typeof cleanup !== "function") throw new Error("No se programó la limpieza");
+  await cleanup();
+  expect(removeDiscardedOrderVersions).toHaveBeenCalledWith(expect.anything(), id);
   if (!admin) {
     expect(update).toHaveBeenCalledWith(expect.objectContaining({
       unread_activity: "customer_edit", activity_revision: expect.any(String),
     }));
-    expect(after).toHaveBeenCalledTimes(1);
+    expect(after).toHaveBeenCalledTimes(2);
     const [[sendNotice]] = vi.mocked(after).mock.calls;
     if (typeof sendNotice !== "function") throw new Error("No se programó el envío");
     await sendNotice();
@@ -205,7 +212,7 @@ it.each([
   }
   expect(update.mock.calls[0][0]).not.toHaveProperty("unread_activity");
   expect(update.mock.calls[0][0]).not.toHaveProperty("activity_revision");
-  expect(after).not.toHaveBeenCalled();
+  expect(after).toHaveBeenCalledTimes(1);
   expect(sendGmailNotification).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
 });

@@ -5,7 +5,8 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import type Konva from "konva";
 import { orderedPieces, type DesignDraft } from "@/lib/design";
-import { emojiArtworkUrl } from "@/lib/emoji-artwork";
+import { nameDetailImage, type NameRow } from "@/lib/name-details";
+import { detailImageUrl } from "@/lib/detail-catalog";
 import type { StoredImage } from "@/lib/image-processing/draft-images";
 import { maxProductionPdfBytes, productionPixels, productionPoints } from "@/lib/production-layout";
 import { loadArtworkFonts } from "./designer-fonts";
@@ -18,7 +19,7 @@ async function encodePng(canvas: HTMLCanvasElement) {
   } finally { canvas.width = canvas.height = 0; }
 }
 
-export async function generateProductionPdf(draft: DesignDraft, assets: Record<string, StoredImage>, names: string[], progress: (pages: number) => void) {
+export async function generateProductionPdf(draft: DesignDraft, assets: Record<string, StoredImage>, names: NameRow[], progress: (pages: number) => void) {
   const [{ PDFDocument, rgb, PrintScaling }, { ProductionArtwork }] = await Promise.all([import("pdf-lib"), import("./design-canvas")]);
   const width = productionPixels.width;
   const height = productionPixels.height;
@@ -43,52 +44,65 @@ export async function generateProductionPdf(draft: DesignDraft, assets: Record<s
     }));
     for (const detail of draft.details) {
       if (!ids.includes(detail.id)) continue;
-      if (detail.symbol.startsWith("flag:")) usedSources.add("/flags/" + detail.symbol.slice(5));
-      else if (detail.kind === "emoji") usedSources.add(emojiArtworkUrl(detail.symbol));
+      const source = detailImageUrl(detail.kind, detail.symbol);
+      if (source) usedSources.add(source);
+    }
+    for (const [index, row] of names.entries()) {
+      if (!row.detail) continue;
+      const url = nameDetailImage(row.detail);
+      if (!url) throw new Error(`El detalle del nombre de la página ${index + 1} no está disponible.`);
+      usedSources.add(url);
     }
     const [preloaded] = await Promise.all([
       Promise.all([...usedSources].map(async src => {
         const image = new Image();
         image.src = src;
         try { await image.decode(); }
-        catch { throw new Error("No pudimos cargar una imagen de la plantilla para imprimir."); }
+        catch {
+          const row = names.findIndex(item => item.detail && nameDetailImage(item.detail) === src);
+          throw new Error(row >= 0 ? `El detalle del nombre de la página ${row + 1} no está disponible.` : "No pudimos cargar una imagen de la plantilla para imprimir.");
+        }
         return [src, image] as const;
       })).then(entries => new Map(entries)),
-      loadArtworkFonts(draft),
+      loadArtworkFonts(draft, names.map(row => row.name)),
     ]);
-    const render = (text: string) => {
+    const render = ({ name: text, detail }: NameRow) => {
+      const url = detail && nameDetailImage(detail);
+      const image = url ? preloaded.get(url) : undefined;
+      const printMark = detail && image ? { detail, image } : undefined;
       const studentName = { ...draft.pieces.studentName, text, hidden: !text };
       const version = { ...draft, studentName: text, pieces: { ...draft.pieces, studentName } };
-      flushSync(() => root.render(<ProductionArtwork draft={version} images={images} preloaded={preloaded} stageRef={stageRef} />));
+      flushSync(() => root.render(<ProductionArtwork draft={version} images={images} preloaded={preloaded} stageRef={stageRef} printMark={printMark} />));
       const stage = stageRef.current;
       if (!stage) throw new Error("No pudimos preparar la plantilla de impresión.");
       return stage;
     };
     const pdf = await PDFDocument.create();
     pdf.catalog.getOrCreateViewerPreferences().setPrintScaling(PrintScaling.None);
-    const base = await pdf.embedPng(await encodePng(render("").toCanvas({ pixelRatio: 1 })));
+    const base = await pdf.embedPng(await encodePng(render({ name: "" }).toCanvas({ pixelRatio: 1 })));
     const patches = new Map<string, { image: Awaited<ReturnType<typeof pdf.embedPng>>; x: number; y: number; w: number; h: number }>();
     const wPt = productionPoints.width;
     const hPt = productionPoints.height;
-    for (const [index, name] of names.entries()) {
-      if (name && !patches.has(name)) {
-        const stage = render(name);
+    for (const [index, row] of names.entries()) {
+      const key = JSON.stringify([row.name, row.detail?.kind, row.detail?.symbol, row.detail?.position]);
+      if (row.name && !patches.has(key)) {
+        const stage = render(row);
         const node = stage.findOne("#studentName");
         if (!node) throw new Error("No encontramos la pieza del nombre en la estampa.");
         const box = node.getClientRect();
         if (box.x < -1 || box.y < -1 || box.x + box.width > width + 1 || box.y + box.height > height + 1) {
-          throw new Error(`El nombre de la página ${index + 1} queda fuera de la estampa. Ajustá su posición o tamaño en el editor.`);
+          throw new Error(`El nombre o su detalle de la página ${index + 1} queda fuera de la estampa. Ajustá su posición o tamaño en el editor.`);
         }
         const x = Math.max(0, Math.floor(box.x) - 3);
         const y = Math.max(0, Math.floor(box.y) - 3);
         const w = Math.min(width, Math.ceil(box.x + box.width) + 3) - x;
         const h = Math.min(height, Math.ceil(box.y + box.height) + 3) - y;
         const image = await pdf.embedPng(await encodePng(stage.toCanvas({ x, y, width: w, height: h, pixelRatio: 1 })));
-        patches.set(name, { image, x, y, w, h });
+        patches.set(key, { image, x, y, w, h });
       }
       const page = pdf.addPage([wPt, hPt]);
       page.drawImage(base, { x: 0, y: 0, width: wPt, height: hPt });
-      const patch = patches.get(name);
+      const patch = patches.get(key);
       if (patch) page.drawImage(patch.image, {
         x: patch.x * wPt / width, y: (height - patch.y - patch.h) * hPt / height,
         width: patch.w * wPt / width, height: patch.h * hPt / height,

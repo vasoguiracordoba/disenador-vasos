@@ -72,6 +72,6 @@ export async function GET(request: Request, context: Context) {
   if (!draft.success) return failed();
   return NextResponse.json({
     id, updatedAt, previous,
-    draft: { ...draft.data, customerName: "", customerPhone: "", customerPhoneCountry: undefined, names: "", cupQuantity: undefined },
+    draft: { ...draft.data, customerName: "", customerPhone: "", customerPhoneCountry: undefined, customerPhoneFromLink: undefined },
   }, { headers });
 }

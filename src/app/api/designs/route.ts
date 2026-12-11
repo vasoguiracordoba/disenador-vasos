@@ -12,6 +12,7 @@ import {layerPreviewSuffix,orderLayerData,orderLayerIds,orderLayerLimit,orderLay
 import {validateUpload} from "@/lib/image-processing/validation";
 import type {DesignDraft} from "@/lib/design";
 import {gmailNotificationConfig,sendGmailNotification} from "@/lib/gmail-notification";
+import {removeDiscardedOrderVersions} from "@/lib/order-version-files";
 import {orderImageResponse} from "@/lib/order-image-response";
 import {orderNotificationContent} from "@/lib/order-notification-content";
 import {privacyPolicyVersion} from "@/lib/privacy-policy";
@@ -152,6 +153,7 @@ export async function POST(request:Request) {
   }
   const {token,image,imageKind}=parsed.data;
   const names=getNames(parsed.data.draft.names);
+  if(parsed.data.draft.nameDetails && parsed.data.draft.nameDetails.length !== names.length) return failure("Revisá los detalles de los nombres.",400);
   const draft={...parsed.data.draft,names:names.join("\n"),cupQuantity:parsed.data.draft.cupQuantity??minCupQuantity};
   if(!isContactComplete(draft)) return failure("Revisá el nombre de contacto y el WhatsApp.",400);
   if(names.length>maxOrderNames) return failure(`Podés cargar hasta ${maxOrderNames} nombres.`,400);
@@ -182,7 +184,7 @@ export async function POST(request:Request) {
       if(bundle) await putOrderImage(orderLayerPath(path)!,bundle,true,"application/json");
       operation="database insert";
       const inserted=await db.from("design_orders").insert({request_hash:hash,customer_name:draft.customerName.trim(),
-        phone:draft.customerPhone.trim(),design:draft,image_path:path,
+        phone:draft.customerPhone.trim(),design:draft,image_path:path,design_revision_source:"cliente",
         privacy_policy_version:privacyPolicyVersion,privacy_accepted_at:new Date().toISOString()}).select(columns).single();
       if(inserted.error && inserted.error.code!=="23505") throw inserted.error;
       order=inserted.data ?? (await lookup()).data;
@@ -262,7 +264,7 @@ export async function POST(request:Request) {
 }
 
 const revisionSchema=orderImage.extend({id:z.uuid(),previous:z.string().max(200),updatedAt:z.iso.datetime({offset:true}),draft:designDraftSchema,
-  customerCode:z.string().max(14).optional()});
+  customerCode:z.string().max(14).optional(), personalizarNombres:z.boolean().optional()});
 export async function PATCH(request:Request) {
   const url=process.env.NEXT_PUBLIC_SUPABASE_URL,secret=process.env.SUPABASE_SERVICE_ROLE_KEY;
   if(!url || !secret)return failure("Servicio no disponible.",503);
@@ -298,16 +300,20 @@ export async function PATCH(request:Request) {
   const original=stored.data;
   const draft=customerOrderNumber===undefined ? {...parsed.data.draft} : {
     ...parsed.data.draft, customerName:current.data.customer_name, customerPhone:current.data.phone,
-    customerPhoneCountry:original.customerPhoneCountry, names:original.names, cupQuantity:original.cupQuantity,
+    customerPhoneCountry:original.customerPhoneCountry, cupQuantity:original.cupQuantity,
+    names:parsed.data.personalizarNombres ? parsed.data.draft.names : original.names,
+    nameDetails:parsed.data.personalizarNombres ? parsed.data.draft.nameDetails : original.nameDetails,
   };
   const names=getNames(draft.names);
   draft.names=names.join("\n");
-  if(customerOrderNumber===undefined && (!isContactComplete(draft) || names.length>maxOrderNames || draft.names.length>maxOrderNamesLength)) {
+  if(draft.nameDetails && draft.nameDetails.length !== names.length) return failure("Revisá los detalles de los nombres.",400);
+  if((customerOrderNumber===undefined && !isContactComplete(draft)) || names.length>maxOrderNames || draft.names.length>maxOrderNamesLength) {
     return failure("Revisá el contacto y la lista de nombres.",400);
   }
   const savedQuantity=stored.data.cupQuantity??minCupQuantity;
   const cupQuantity=draft.cupQuantity??savedQuantity;
-  if(names.length && !hasStudentNamePlacement(draft) && draft.names!==getNames(stored.data.names).join("\n")) {
+  if(names.length && !hasStudentNamePlacement(draft) && (draft.names!==getNames(stored.data.names).join("\n") ||
+    JSON.stringify(draft.nameDetails ?? []) !== JSON.stringify(stored.data.nameDetails ?? []))) {
     return failure("Ubicá el nombre del alumno en el diseño antes de cambiar los nombres cargados.",400);
   }
   if(!isCupQuantity(cupQuantity,names.length) && (cupQuantity!==savedQuantity || names.length!==getNames(stored.data.names).length)) {
@@ -326,6 +332,7 @@ export async function PATCH(request:Request) {
   }
   const updateQuery=db.from("design_orders").update({
     design:{...draft,cupQuantity},
+    design_revision_source:customerOrderNumber===undefined ? "equipo" : "cliente",
     ...(customerOrderNumber===undefined ? {customer_name:draft.customerName,phone:draft.customerPhone} :
       {status:"en_revision",unread_activity:"customer_edit",activity_revision:randomUUID()}),
     image_path:path,
@@ -359,6 +366,8 @@ export async function PATCH(request:Request) {
       });
     }
   }
-  await deleteRevision(previous);
+  after(async () => {
+    if (!await removeDiscardedOrderVersions(db, id)) console.error("Quedó pendiente la limpieza de versiones del pedido.");
+  });
   return Response.json({id});
 }

@@ -9,7 +9,8 @@ const { createClient, deleteOrderImage, driveConfig, driveAccess } = vi.hoisted(
   driveAccess: vi.fn(),
 }));
 vi.mock("@supabase/supabase-js", () => ({ createClient }));
-vi.mock("@/lib/order-images", () => ({ deleteOrderImage }));
+vi.mock("../../../../../lib/order-images", () => ({ deleteOrderImage }));
+vi.mock("@/lib/order-version-files", () => import("../../../../../lib/order-version-files"));
 vi.mock("@/lib/admin-access", () => import("../../../../../lib/admin-access"));
 vi.mock("@/lib/order-layers", () => import("../../../../../lib/order-layers"));
 vi.mock("@/lib/order-status", () => import("../../../../../lib/order-status"));
@@ -44,12 +45,21 @@ function setup(email = "vasoguiracordoba@gmail.com", status = "solicitado") {
   });
   const removeLegacy = vi.fn(async () => ({ error: null }));
   const removeRow = vi.fn(async () => ({ error: null }));
+  const archivedPath = id + "/archived-layers.template.png";
+  let discarded: Array<{ id: string; image_path: string }> = [];
+  const clearHistory = vi.fn(async () => { discarded = []; return { error: null }; });
+  const history = { eq: vi.fn().mockReturnThis(), is: vi.fn().mockReturnThis(), order: vi.fn().mockReturnThis(),
+    limit: vi.fn(async () => ({ data: discarded })), in: clearHistory };
   const claimQuery = { eq: vi.fn().mockReturnThis(), select: () => ({ maybeSingle: claim }) };
-  const from = vi.fn((table: string) => table === "production_exports" ? { select: () => ({ eq: readExports }) } : ({
-    select: () => ({ eq: () => ({ maybeSingle: lookup }) }),
-    update: () => claimQuery,
-    delete: () => ({ eq: () => ({ eq: removeRow }) }),
-  }));
+  const from = vi.fn((table: string) => {
+    if (table === "production_exports") return { select: () => ({ eq: readExports }) };
+    if (table === "order_design_versions") return { select: () => history, delete: () => history };
+    return {
+      select: () => ({ eq: () => ({ maybeSingle: lookup }) }),
+      update: () => claimQuery,
+      delete: () => ({ eq: () => ({ eq: removeRow }) }),
+    };
+  });
   const client = {
     auth: { getClaims: async () => ({ data: { claims: { email, app_metadata: { provider: "google" }, amr: [{ method: "oauth" }] } } }) },
     from,
@@ -59,7 +69,9 @@ function setup(email = "vasoguiracordoba@gmail.com", status = "solicitado") {
   const request = (token?: string) => DELETE(new Request("http://localhost/api/admin/designs/" + id, {
     method: "DELETE", headers: token ? { Authorization: "Bearer " + token } : {}, body: JSON.stringify({ updatedAt }),
   }), { params: Promise.resolve({ id }) });
-  return { request, from, client, claim, removeLegacy, removeRow, readExports, setFolder: (folder: string) => { order.production_folder_id = folder; } };
+  return { request, from, client, claim, removeLegacy, removeRow, readExports, clearHistory, archivedPath,
+    discardHistory: () => { discarded = [{ id: activityRevision, image_path: archivedPath }]; },
+    setFolder: (folder: string) => { order.production_folder_id = folder; } };
 }
 
 it("protege el borrado de pedidos en el servidor", async () => {
@@ -104,6 +116,21 @@ it("bloquea el borrado de un pedido en producción antes de tocar los archivos",
   expect(deleteOrderImage).not.toHaveBeenCalled();
   expect(removeLegacy).not.toHaveBeenCalled();
   expect(removeRow).not.toHaveBeenCalled();
+});
+
+it("reintenta el borrado de la muestra histórica y de sus capas antes de borrar el pedido", async () => {
+  const { request, archivedPath, clearHistory, discardHistory, removeLegacy, removeRow } = setup();
+  discardHistory();
+  const archivedLayers = id + "/archived.layers.json";
+  deleteOrderImage.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("R2 no responde"));
+  expect((await request("token")).status).toBe(503);
+  expect(deleteOrderImage.mock.calls).toEqual([[archivedPath], [archivedLayers]]);
+  expect(clearHistory).not.toHaveBeenCalled();
+  expect(removeRow).not.toHaveBeenCalled();
+  expect((await request("token")).status).toBe(204);
+  expect(removeLegacy).toHaveBeenCalledWith([archivedPath, archivedLayers]);
+  expect(clearHistory).toHaveBeenCalledWith("id", [activityRevision]);
+  expect(removeRow).toHaveBeenCalledOnce();
 });
 
 it.each(["solicitado", "completado"])("reintenta un borrado de R2 y Storage para un pedido %s", async status => {

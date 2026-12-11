@@ -1,3 +1,4 @@
+import { rowsWithDetails } from "./name-details";
 import { getNames, hasStudentNamePlacement, isCupQuantity, type DesignDraft } from "./design";
 import { sheetWidth, sheetHeight } from "./print-layout";
 
@@ -10,6 +11,11 @@ export function productionNames(draft: DesignDraft, quantity: number) {
   if (!isCupQuantity(quantity, names.length)) throw new Error("La cantidad de vasos debe cubrir todos los nombres.");
   if (names.length && !hasStudentNamePlacement(draft)) throw new Error("Ubicá el texto Nombre del alumno en el editor antes de exportar.");
   return Array.from({ length: quantity }, (_, index) => names[index] ?? "");
+}
+
+export function productionNameRows(draft: DesignDraft, quantity: number) {
+  const pages = productionNames(draft, quantity);
+  return rowsWithDetails(pages, draft.nameDetails);
 }
 
 export function productionFolderName(name: string, date: Date) {

@@ -4,17 +4,24 @@ import { type RefObject, createContext, memo, useContext, useEffect, useLayoutEf
 import { Text as MeasureText } from "konva/lib/shapes/Text";
 import type Konva from "konva";
 import { Group, Image as KonvaImage, Layer, Line, Path, Rect, Shape, Stage, Text, TextPath, Transformer } from "react-konva";
-import { detailArt } from "@/lib/detail-catalog";
-import { emojiArtworkUrl } from "@/lib/emoji-artwork";
+import { detailArt, detailImageUrl } from "@/lib/detail-catalog";
 import { modelVector } from "@/lib/model-vectors";
+import { artworkFontStack } from "@/lib/artwork-fonts";
 import { catalogEdition, catalogText } from "@/lib/egresados-catalog";
 import { drawCupFace, foldMargin, outerHeight, printStrip, radius, sideMargin } from "@/lib/print-layout";
 import { imageSizeOnCanvas } from "@/lib/image-processing/types";
-import { localCanvasFont, loadCanvasFont, readyCanvasFonts } from "./designer-fonts";
+import { isCanvasFontReady, localCanvasFont, loadCanvasFont, needsExtendedFont } from "./designer-fonts";
+import { accentClearance, drawVarsityAccents, varsityLine } from "./varsity-lettering";
 import { artworkInk, defaultPieceFont, maxPieceScale, minPieceScale, orderedPieces, textKey, type PieceStyle, type DesignDetail, type DesignDraft } from "@/lib/design";
+import { type NameDetail } from "@/lib/name-details";
 import { productionPixels } from "@/lib/production-layout";
 
 const PrintImages = createContext<ReadonlyMap<string, HTMLImageElement> | null>(null);
+const graphemeSegmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter() : undefined;
+
+function graphemes(text: string) {
+  return graphemeSegmenter ? Array.from(graphemeSegmenter.segment(text), segment => segment.segment) : Array.from(text);
+}
 
 const resizeAnchors = ["top-left", "top-center", "top-right", "middle-left", "middle-right",
   "bottom-left", "bottom-center", "bottom-right"];
@@ -23,6 +30,7 @@ const clampScale = (value:number) => Math.min(maxPieceScale, Math.max(minPieceSc
 type CanvasProps = {
   images: Record<string, string>;
   geometryRef: RefObject<((patch: PieceStyle) => PieceStyle) | null>;
+  drawForSaveRef?: RefObject<((minimumWidth?: number) => HTMLCanvasElement | null) | null>;
   inspectorRef: RefObject<HTMLElement | null>;
   inspectorOpen: boolean;
   inspectorVisible: boolean;
@@ -119,14 +127,61 @@ function ArtworkText({ content, width, size, font, bold, curve, align, fill, eff
   align: "left" | "center" | "right"; fill: string; effects: InkEffects;
 }) {
   const fontStyle = bold ? "bold" : "normal";
+  const composed = useMemo(() => {
+    const lines = content.split(/\r?\n/).map(line => ({ line, varsity: varsityLine(font, line) }));
+    return lines.some(({ varsity }) => varsity) ? lines : undefined;
+  }, [content, font]);
   const fittedWidth = useMemo(() => {
-    const measure = new MeasureText({ text: content, fontFamily: font, fontSize: size, fontStyle });
+    const text = composed?.map(({ line, varsity }) => varsity?.text ?? line).join("\n") ?? content;
+    const measure = new MeasureText({ text, fontFamily: font, fontSize: size, fontStyle });
     const result = Math.max(width, Math.ceil(measure.width()) + 1);
     measure.destroy();
     return result;
-  }, [content, width, font, size, fontStyle]);
+  }, [composed, content, width, font, size, fontStyle]);
   // Grow the text without moving its left edge, center or right edge, according to alignment.
   const x = (width - fittedWidth) * (align === "center" ? .5 : align === "right" ? 1 : 0);
+  if (composed) {
+    const rise = curve ?? 0;
+    const top = size * accentClearance + Math.max(0, rise);
+    const height = composed.length * size + top + Math.max(0, -rise);
+    return <Shape {...effects} x={x} y={-top} width={fittedWidth} height={height} fill={fill}
+      hitFunc={(context, shape) => {
+        context.beginPath();
+        context.rect(0, 0, fittedWidth, height);
+        context.fillStrokeShape(shape);
+      }}
+      sceneFunc={context => {
+        context.setAttr("font", `${fontStyle} ${size}px ${font}`);
+        context.setAttr("textAlign", "left");
+        context.setAttr("textBaseline", "alphabetic");
+        const metrics = context.measureText("M");
+        const baseline = size / 2 + (metrics.fontBoundingBoxAscent - metrics.fontBoundingBoxDescent) / 2;
+        composed.forEach(({ line, varsity }, index) => {
+          const text = varsity?.text ?? line;
+          const lineWidth = context.measureText(text).width;
+          const left = (fittedWidth - lineWidth) * (align === "center" ? .5 : align === "right" ? 1 : 0);
+          const y = top + baseline + index * size;
+          if (!rise) {
+            paintLettering(context, text, varsity, left, y, size, fill, effects);
+            return;
+          }
+          let offset = 0;
+          for (const glyph of graphemes(line)) {
+            const part = varsityLine(font, glyph);
+            const letter = part?.text ?? glyph;
+            const advance = context.measureText(letter).width;
+            const middle = left + offset + advance / 2;
+            const t = middle / fittedWidth;
+            context.save();
+            context.translate(middle, y - 4 * rise * t * (1 - t));
+            context.rotate(Math.atan(4 * rise * (2 * t - 1) / fittedWidth));
+            paintLettering(context, letter, part, -advance / 2, 0, size, fill, effects);
+            context.restore();
+            offset += advance;
+          }
+        });
+      }} />;
+  }
   if (curve) {
     return content.split(/\r?\n/).map((line, i) => <TextPath key={i} {...effects} text={line} x={x} y={i * size} align={align} fill={fill}
       fontSize={size} fontFamily={font} fontStyle={fontStyle}
@@ -134,6 +189,20 @@ function ArtworkText({ content, width, size, font, bold, curve, align, fill, eff
   }
   return <Text {...effects} x={x} width={fittedWidth} wrap="none" text={content} align={align} fill={fill}
     fontSize={size} fontFamily={font} fontStyle={fontStyle} />;
+}
+
+function paintLettering(context: Konva.Context, text: string, varsity: ReturnType<typeof varsityLine>,
+  left: number, baseline: number, size: number, fill: string, effects: InkEffects) {
+  const border = effects.strokeWidth || 0;
+  if (effects.stroke && border) {
+    context.setAttr("lineJoin", "round");
+    context.setAttr("lineWidth", border);
+    context.setAttr("strokeStyle", effects.stroke);
+    context.strokeText(text, left, baseline);
+  }
+  context.setAttr("fillStyle", fill);
+  context.fillText(text, left, baseline);
+  if (varsity) drawVarsityAccents(context, varsity, left, baseline, size, fill, effects.stroke, border);
 }
 
 function CatalogLettering({ content, width, height, font, stretch, curve, align, fill, effects }: {
@@ -150,40 +219,35 @@ function CatalogLettering({ content, width, height, font, stretch, curve, align,
       const lines = content.split(/\r?\n/);
       const lineHeight = height / lines.length;
       const border = effects.strokeWidth || 0;
-      const family = font.includes(",") ? font : `"${font}"`;
-      const fontFamily = font === "Impact" ? `${family}, "Barlow Condensed", sans-serif` : `${family}, Georgia, serif`;
+      const fontFamily = artworkFontStack(font);
       function draw(text: string, x: number, y: number, maxWidth: number, maxHeight: number, rotation = 0) {
         if (!text.trim()) return;
+        const varsity = varsityLine(font, text);
+        const lettering = varsity?.text ?? text;
         context.save();
         context.translate(x, y);
         context.rotate(rotation);
         context.scale(stretch, 1);
-        context.setAttr("textAlign", "center");
+        context.setAttr("textAlign", "left");
         context.setAttr("textBaseline", "alphabetic");
         context.setAttr("font", `200px ${fontFamily}`);
-        const metrics = context.measureText(text);
+        const metrics = context.measureText(lettering);
+        const clearance = varsity ? accentClearance : 0;
         const size = Math.max(1, 200 * Math.min(
           (maxWidth - border) / Math.max(1, metrics.width * stretch),
-          (maxHeight - border) / Math.max(1, metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent),
+          (maxHeight - border) / Math.max(1, metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent + 200 * clearance),
         ));
         context.setAttr("font", `${size}px ${fontFamily}`);
-        const fitted = context.measureText(text);
-        const baseline = (fitted.actualBoundingBoxAscent - fitted.actualBoundingBoxDescent) / 2;
+        const fitted = context.measureText(lettering);
+        const baseline = (fitted.actualBoundingBoxAscent - fitted.actualBoundingBoxDescent + size * clearance) / 2;
         const remaining = Math.max(0, (maxWidth - border) / stretch - fitted.width) / 2;
         const offset = align === "left" ? -remaining : align === "right" ? remaining : 0;
-        if (effects.stroke && border) {
-          context.setAttr("lineJoin", "round");
-          context.setAttr("lineWidth", border);
-          context.setAttr("strokeStyle", effects.stroke);
-          context.strokeText(text, offset, baseline);
-        }
-        context.setAttr("fillStyle", fill);
-        context.fillText(text, offset, baseline);
+        paintLettering(context, lettering, varsity, offset - fitted.width / 2, baseline, size, fill, effects);
         context.restore();
       }
       lines.forEach((line, index) => {
         const y = (index + .5) * lineHeight;
-        const glyphs = Array.from(line);
+        const glyphs = graphemes(line);
         if (!curve || glyphs.length < 2) {
           draw(line, width / 2, y, width, lineHeight);
           return;
@@ -199,9 +263,12 @@ function CatalogLettering({ content, width, height, font, stretch, curve, align,
 }
 
 function DetailNode({ detail, thickness = 12, effects }: { detail: DesignDetail; thickness?: number; effects: InkEffects }) {
-  if(detail.symbol.startsWith("flag:"))return <UploadedImage src={"/flags/"+detail.symbol.slice(5)} shadow={effects} size={detail.size*1.4}/>;
-  if(detail.kind==="emoji")return <UploadedImage src={emojiArtworkUrl(detail.symbol)} shadow={effects} size={detail.size}
-    fallback={<FlatEmojiFallback detail={detail} shadow={effects}/>}/>;
+  const source = detailImageUrl(detail.kind, detail.symbol);
+  if (source) {
+    const emoji = detail.kind === "emoji" && !detail.symbol.startsWith("flag:");
+    return <UploadedImage src={source} shadow={effects} size={emoji ? detail.size : detail.size * 1.4}
+      fallback={emoji ? <FlatEmojiFallback detail={detail} shadow={effects}/> : undefined}/>;
+  }
   const art=detailArt(detail.kind,detail.symbol);
   if(art) {
     const line=detail.kind==="line";
@@ -219,25 +286,33 @@ function DetailNode({ detail, thickness = 12, effects }: { detail: DesignDetail;
 }
 
 type ArtworkProps = Pick<CanvasProps, "draft" | "images" | "logoUrl">;
-function useCanvasFont(font:string|undefined){
+function useCanvasFont(font: string | undefined, content: string) {
   const printing = useContext(PrintImages) !== null;
-  const [loaded,setLoaded]=useState<string>();
+  const [loaded, setLoaded] = useState<string>();
   const family = localCanvasFont(font);
-  useEffect(()=>{
-    if(!family || printing)return;
-    let active=true;
-    void loadCanvasFont(family).then(()=>{
-      if(active)setLoaded(family);
+  const extended = needsExtendedFont(content);
+  const loadKey = family && (extended ? family + ":extended" : family);
+  useEffect(() => {
+    if (!family || printing) return;
+    let active = true;
+    void loadCanvasFont(family, extended).then(() => {
+      if (active) setLoaded(loadKey);
     });
-    return ()=>{active=false;};
-  },[family,printing]);
-  return !printing&&family&&loaded!==family&&!readyCanvasFonts.has(family)?undefined:font;
+    return () => { active = false; };
+  }, [family, extended, loadKey, printing]);
+  return !printing && family && loaded !== loadKey && !isCanvasFontReady(family, extended) ? undefined : font;
 }
 
-const ArtworkPiece = memo(function ArtworkPiece({ id, draft, images, logoUrl, childrenProps }: ArtworkProps & { id: string; childrenProps?: React.ComponentProps<typeof Group> }) {
+type PrintMark = { detail: NameDetail; image: HTMLImageElement };
+
+const ArtworkPiece = memo(function ArtworkPiece({ id, draft, images, logoUrl, childrenProps, printMark }: ArtworkProps & {
+  id: string; childrenProps?: React.ComponentProps<typeof Group>; printMark?: PrintMark;
+}) {
   const style = draft.pieces[id] ?? {};
   const key = textKey(id);
-  const font=useCanvasFont(key ? style.font ?? defaultPieceFont(key, draft.edition) : undefined);
+  const originalText = key ? style.text ?? draft[key] : "";
+  const content = originalText.normalize("NFC");
+  const font = useCanvasFont(key ? style.font ?? defaultPieceFont(key, draft.edition) : undefined, content);
   if (style.hidden) return null;
   const vector = modelVector(id, draft.modelId, draft.additionalColors.length, draft.edition);
   const colorSlot = style.paletteIndex ?? vector?.slot ?? 2;
@@ -250,8 +325,7 @@ const ArtworkPiece = memo(function ArtworkPiece({ id, draft, images, logoUrl, ch
   const [x, y, defaultWidth, defaultSize] = key ? layout[key] : [vector?.x ?? detail?.x ?? 510, vector?.y ?? detail?.y ?? 75, 130, 130];
   const width = style.textWidth ?? defaultWidth;
   const size = style.textSize ?? defaultSize;
-  const content = key ? style.text ?? draft[key] : "";
-  const displayed = style.vertical ? content.split(/\r?\n/).map(line => Array.from(line).join("\n")).join("\n") : content;
+  const displayed = style.vertical ? content.split(/\r?\n/).map(line => graphemes(line).join("\n")).join("\n") : content;
   const effects = {
     stroke: style.border, strokeWidth: style.borderWidth ?? 0, fillAfterStrokeEnabled: true,
     shadowColor: style.shadow, shadowEnabled: !!style.shadow, shadowOpacity: (style.shadowOpacity ?? 65) / 100, shadowBlur: style.shadowBlur, shadowOffsetX: style.shadowOffset, shadowOffsetY: style.shadowY ?? style.shadowOffset
@@ -262,16 +336,20 @@ const ArtworkPiece = memo(function ArtworkPiece({ id, draft, images, logoUrl, ch
     && Boolean(style.vertical) === (lettering.layout === "vertical")
     && (style.curve ?? 0) === (lettering.layout === "arc" ? lettering.box[3] * .22 : 0)
     ? lettering.stamp : undefined;
+  const align = style.align ?? "center";
+  const fontStack = artworkFontStack(font ?? "Arial");
+  const bold = key !== "headline" || !!draft.edition;
+  const text = !key ? null : stamp ? <Path {...effects} data={stamp} fill={vectorColor} lineJoin="round" />
+    : style.textHeight ? <CatalogLettering effects={effects} content={displayed} width={width} height={style.textHeight}
+      font={font ?? "Arial"} stretch={style.fontStretch ?? 1} curve={style.vertical ? undefined : style.curve}
+      fill={vectorColor} align={align} />
+    : <ArtworkText effects={effects} content={displayed} width={width} size={size} curve={style.vertical ? undefined : style.curve}
+      align={align} fill={vectorColor} font={fontStack} bold={bold} />;
   return <Group id={id} x={style.x ?? x} y={style.y ?? y} rotation={style.rotation ?? detail?.rotation ?? 0}
     scaleX={style.scale ?? 1} scaleY={style.scaleY ?? style.scale ?? 1} {...childrenProps}>
-    {stamp ? <Path {...effects} data={stamp} fill={vectorColor} lineJoin="round" />
-      : key && style.textHeight ? <CatalogLettering effects={effects} content={displayed} width={width} height={style.textHeight}
-        font={font ?? "Arial"} stretch={style.fontStretch ?? 1} curve={style.vertical ? undefined : style.curve}
-        fill={vectorColor} align={style.align ?? "center"} />
-      : key ? <ArtworkText effects={effects} content={displayed} width={width} size={size} curve={style.vertical ? undefined : style.curve}
-      align={style.align ?? "center"} fill={vectorColor}
-      font={font ?? "Arial"}
-      bold={key !== "headline" || !!draft.edition} />
+    {key ? id === "studentName" && printMark
+      ? <PrintedNameMark mark={printMark} content={content} width={width} size={size} style={style} font={fontStack} bold={bold}>{text}</PrintedNameMark>
+      : text
         : style.vectorPath ? <Path {...effects} data={style.vectorPath} fill={vectorColor} />
           : vector?.kind === "path" ? <Path {...effects} data={vector.data} fill={vectorColor} />
           : vector?.kind === "rect" ? <Rect {...effects} width={vector.width} height={vector.height} fill={vectorColor} />
@@ -281,6 +359,43 @@ const ArtworkPiece = memo(function ArtworkPiece({ id, draft, images, logoUrl, ch
                 : detail ? <DetailNode effects={effects} thickness={style.thickness} detail={{ ...detail, color: style.color ?? detail.color }} /> : logoUrl && images[style.asset ?? "logo"] && <UploadedImage src={images[style.asset ?? 'logo']} shadow={effects} size={style.imageSize} alphaHit={!!childrenProps && style.alphaHit} />}
   </Group>;
 });
+
+function PrintedNameMark({ mark, content, width, size, style, font, bold, children }: {
+  mark: PrintMark; content: string; width: number; size: number; style: PieceStyle; font: string; bold: boolean; children: React.ReactNode;
+}) {
+  const align = style.align ?? "center";
+  const before = mark.detail.position === "before";
+  const height = style.textHeight ?? (style.vertical ? size * graphemes(content).length : size);
+  const iconSize = Math.min(height, style.textHeight ?? size);
+  const ratio = mark.image.naturalWidth / mark.image.naturalHeight;
+  const iconWidth = iconSize * Math.min(1, ratio);
+  const iconHeight = iconSize * Math.min(1, 1 / ratio);
+  const gap = Math.max(3, iconSize * .2);
+  const span = iconWidth + gap;
+  const anchor = align === "left" ? 0 : align === "right" ? width : width / 2;
+  if (style.vertical) {
+    const y = before ? -iconHeight - gap : height + gap;
+    return <>{children}<KonvaImage image={mark.image} x={anchor - iconWidth / 2} y={y} width={iconWidth} height={iconHeight} /></>;
+  }
+  const metrics = document.createElement("canvas").getContext("2d")!;
+  const lettering = varsityLine(style.font ?? "", content);
+  metrics.font = style.textHeight ? `200px ${font}` : `${bold ? "bold" : "normal"} ${size}px ${font}`;
+  const measured = metrics.measureText(lettering?.text ?? content);
+  const border = style.borderWidth ?? 0;
+  const stretch = style.fontStretch ?? 1;
+  const paintWidth = style.textHeight
+    ? style.curve ? width : Math.min(width, measured.width * stretch * Math.min(
+      (width - border) / Math.max(1, measured.width * stretch),
+      (height - border) / Math.max(1, measured.actualBoundingBoxAscent + measured.actualBoundingBoxDescent + (lettering ? 200 * accentClearance : 0)),
+    ) + border)
+    : measured.width + border + 1;
+  const left = align === "left" ? 0 : align === "right" ? width - paintWidth : (width - paintWidth) / 2;
+  const shift = align === "left" ? (before ? span : 0) : align === "right" ? (before ? 0 : -span) : (before ? span / 2 : -span / 2);
+  return <Group x={shift}>{children}
+    <KonvaImage image={mark.image} x={before ? left - span : left + paintWidth + gap}
+      y={(height - iconHeight) / 2} width={iconWidth} height={iconHeight} />
+  </Group>;
+}
 
 export function TemplatePreview({ draft, images, logoUrl, showFlat = false, flatOnly = false, lazy = false, onFlatArtwork }: ArtworkProps & {
   showFlat?: boolean; flatOnly?: boolean; lazy?: boolean; onFlatArtwork?: (canvas: HTMLCanvasElement) => void;
@@ -345,9 +460,10 @@ export function TemplatePreview({ draft, images, logoUrl, showFlat = false, flat
   </>;
 }
 
-export function ProductionArtwork({ draft, images, preloaded, stageRef }: Pick<ArtworkProps, "draft" | "images"> & {
+export function ProductionArtwork({ draft, images, preloaded, stageRef, printMark }: Pick<ArtworkProps, "draft" | "images"> & {
   preloaded: ReadonlyMap<string, HTMLImageElement>;
   stageRef: RefObject<Konva.Stage | null>;
+  printMark?: PrintMark;
 }) {
   const logoUrl = images.logo ?? Object.values(images)[0] ?? null;
   return <PrintImages.Provider value={preloaded}>
@@ -355,13 +471,13 @@ export function ProductionArtwork({ draft, images, preloaded, stageRef }: Pick<A
       scaleX={productionPixels.width / 720} scaleY={productionPixels.height / 560} listening={false}>
       <Layer listening={false}>
         <Rect width={720} height={560} fill={draft.cupColor} />
-        {orderedPieces(draft, !!logoUrl).map(id => <ArtworkPiece key={id} id={id} draft={draft} images={images} logoUrl={logoUrl} />)}
+        {orderedPieces(draft, !!logoUrl).map(id => <ArtworkPiece key={id} id={id} draft={draft} images={images} logoUrl={logoUrl} printMark={id === "studentName" ? printMark : undefined} />)}
       </Layer>
     </Stage>
   </PrintImages.Provider>;
 }
 
-export const DesignCanvas = memo(function DesignCanvas({ draft, logoUrl, selected, inspectorRef, inspectorOpen, inspectorVisible, geometryRef, images, onPieceFinish, onSelectDetail, onInteractionStart, onInteractionEnd, onPreviewChange }: CanvasProps) {
+export const DesignCanvas = memo(function DesignCanvas({ draft, logoUrl, selected, inspectorRef, inspectorOpen, inspectorVisible, geometryRef, drawForSaveRef, images, onPieceFinish, onSelectDetail, onInteractionStart, onInteractionEnd, onPreviewChange }: CanvasProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<{ id: string; x: number; y: number; width: number; height: number } | null>(null);
   const artworkRef = useRef<Konva.Layer>(null);
@@ -497,6 +613,23 @@ export const DesignCanvas = memo(function DesignCanvas({ draft, logoUrl, selecte
     },
   }), [onPieceFinish, onSelectDetail, onInteractionStart, onInteractionEnd]);
   const scale = canvasWidth / 720;
+  useLayoutEffect(() => {
+    if (!drawForSaveRef) return;
+    drawForSaveRef.current = minimumWidth => {
+      const layer = artworkRef.current;
+      if (!layer) return null;
+      const logos = new Set(ids.filter(id => id.startsWith("logo")));
+      for (const group of layer.getChildren()) {
+        if (logos.has(group.id()) && "findOne" in group && group.findOne("Image")) logos.delete(group.id());
+      }
+      if (logos.size) return null;
+      layer.draw();
+      const canvas = layer.getNativeCanvasElement();
+      return minimumWidth && canvas.width < minimumWidth
+        ? layer.toCanvas({ pixelRatio: minimumWidth / layer.width() }) : canvas;
+    };
+    return () => { drawForSaveRef.current = null; };
+  }, [ids, drawForSaveRef]);
   useEffect(() => {
     const layer = artworkRef.current;
     if (!layer) return;

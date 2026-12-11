@@ -1,6 +1,6 @@
 import { addFreeText, editHeadline, skipEditorTour } from "./canvas-actions";
 import { expect, test, type Page } from "@playwright/test";
-import { createDefaultDraft, DRAFT_STORAGE_KEY, orderedPieces } from "../src/lib/design";
+import { createDefaultDraft, DRAFT_STORAGE_KEY, orderedPieces, publicArtworkSchema } from "../src/lib/design";
 import { artworkFonts } from "../src/lib/artwork-fonts";
 
 const selectedInk = (page:Page) => page.locator(".ink-current-tone > i");
@@ -14,6 +14,76 @@ async function seedShortHeadline(page: Page) {
 
 test.beforeEach(async ({ page }, testInfo) => {
   if (!testInfo.tags.includes("@editor-tour")) await skipEditorTour(page);
+});
+
+test("guarda un cambio de emoji desde el editor privado del cliente", async ({ page }) => {
+  const code = "VG-1234";
+  const draft = {
+    ...createDefaultDraft(), cupQuantity: 3, names: "Lucía\nLucía",
+    nameDetails: [{ kind: "emoji", symbol: "⚽", position: "after" }, null],
+  };
+  await page.route(`**/api/designs/view/${code}?format=3d`, route => route.fulfill({
+    json: publicArtworkSchema.parse(draft), headers: { "X-Design-Edit-Code": code },
+  }));
+  await page.route(`**/api/designs/edit/${code}`, route => route.fulfill({ json: {
+    id: "2d74a13a-b6f7-4eb4-94c1-a8bc41fb724d", previous: "example/template.png",
+    updatedAt: "2026-12-11T15:00:00Z", draft,
+  } }));
+  await page.route("**/api/designs", async route => {
+    expect(route.request().method()).toBe("PATCH");
+    const payload = route.request().postDataJSON();
+    expect(payload).toMatchObject({
+      personalizarNombres: true,
+      draft: { names: "Lucía\nLucía", cupQuantity: 3 },
+    });
+    expect(payload.draft.nameDetails).toBeUndefined();
+    await route.fulfill({ status: 204 });
+  });
+  await page.goto(`/ver-diseno?codigo=${code}`);
+  await page.getByRole("button", { name: "Editar diseño", exact: true }).click();
+  await page.getByRole("button", { name: "Personalizar nombres" }).click();
+  const names = page.getByRole("dialog", { name: "Personalizar los vasos" });
+  const changeDetail = names.getByRole("button", { name: /Cambiar detalle para Lucía, fila 1/ });
+  await expect(changeDetail).toHaveText("Cambiar detalle");
+  await changeDetail.click();
+  const picker = page.getByRole("dialog", { name: "Detalle para Lucía" });
+  const catalog = picker.getByRole("radiogroup");
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 675 });
+    const actions = picker.getByRole("group", { name: "Acciones del detalle" });
+    const remove = await actions.getByRole("button", { name: "Quitar detalle" }).boundingBox();
+    const apply = await actions.getByRole("button", { name: "Aplicar detalle" }).boundingBox();
+    expect(remove!.y).toBe(apply!.y);
+    expect(apply!.x).toBeGreaterThanOrEqual(remove!.x + remove!.width + 8);
+    for (const category of ["Escudos", "Emojis"]) {
+      const categories = picker.getByRole("group", { name: "Tipo de detalle" });
+      const categoryButton = categories.getByRole("button", { name: category });
+      await categoryButton.click();
+      await expect(categoryButton).toHaveAttribute("aria-pressed", "true");
+      await expect(categoryButton.locator(".name-detail-tab-check svg")).toBeVisible();
+      await expect(categories.getByRole("button", { pressed: false })).toHaveCSS("background-color", "rgb(255, 255, 255)");
+      await expect(catalog.getByRole("radio").nth(48)).toBeAttached();
+      const layout = await catalog.evaluate(element => {
+        const styles = getComputedStyle(element);
+        return {
+          columns: styles.gridTemplateColumns.split(" ").length,
+          scrollsVertically: element.scrollHeight > element.clientHeight,
+          scrollsHorizontally: element.scrollWidth > element.clientWidth,
+        };
+      });
+      expect(layout).toEqual({ columns: 5, scrollsVertically: true, scrollsHorizontally: false });
+      await expect(catalog).toHaveText("");
+    }
+  }
+  const first = catalog.getByRole("radio").first();
+  await first.focus();
+  await first.press("ArrowRight");
+  await expect(catalog.getByRole("radio").nth(1)).toBeChecked();
+  await picker.getByRole("button", { name: "Quitar detalle" }).click();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await names.getByRole("button", { name: "Volver al diseño" }).click();
+  await page.getByRole("button", { name: "Guardar cambios", exact: true }).click();
+  await expect(page.getByText("Cambios guardados.", { exact: true })).toBeVisible();
 });
 
 for (const mode of ["manual", "reference"] as const) {
@@ -396,6 +466,10 @@ test("conserva el borrador antes del envío y lo limpia al confirmar", async ({ 
     const { draft, image, imageKind } = route.request().postDataJSON();
     submittedImage = image;
     expect(draft).toMatchObject({ names: "Ana María\nLuca", cupQuantity: 3, customerName: "Ana Pérez", customerPhone: "+56961234567", customerPhoneCountry: "CL" });
+    expect(draft.nameDetails).toEqual([
+      { kind: "team", symbol: "team:4", position: "before" },
+      { kind: "emoji", symbol: "⚽", position: "after" },
+    ]);
     const png=Buffer.from(image.split(",")[1], "base64");
     expect(imageKind).toBe("template");
     expect(png.subarray(0,8).toString("hex")).toBe("89504e470d0a1a0a");
@@ -460,9 +534,17 @@ test("conserva el borrador antes del envío y lo limpia al confirmar", async ({ 
   await expect(form.getByRole("list", { name: "Nombres cargados" }).getByRole("listitem")).toHaveCount(3);
   await form.getByRole("button", { name: "Quitar a Sofía" }).click();
   await form.getByRole("button", { name: "Quitar a Luca" }).click();
-  await entry.fill("LUCA");
+  await entry.fill("LUCA ⚽");
   await entry.press("Enter");
   await expect(form.getByRole("list", { name: "Nombres cargados" }).getByRole("listitem")).toHaveCount(2);
+  await form.getByRole("button", { name: /Agregar detalle para Ana María/ }).click();
+  const details = page.getByRole("dialog", { name: "Detalle para Ana María" });
+  await details.getByRole("searchbox", { name: "Buscar equipo" }).fill("pirata");
+  await details.getByRole("radio", { name: "Belgrano (Córdoba)", exact: true }).click();
+  await details.getByLabel("Posición del detalle").selectOption("before");
+  await details.getByRole("button", { name: "Aplicar detalle" }).click();
+  await expect(form.getByRole("img", { name: "Belgrano (Córdoba)" })).toBeVisible();
+  await expect(form.getByRole("img", { name: "⚽" })).toBeVisible();
   const confirm = form.getByRole("button", { name: "Confirmar diseño" });
   await expect(confirm).toBeDisabled();
   await form.getByRole("button", { name: "País del WhatsApp: Argentina (+54)" }).click();
@@ -494,7 +576,7 @@ test("conserva el borrador antes del envío y lo limpia al confirmar", async ({ 
   const url = new URL("/ver-diseno?codigo=VG-1025", page.url()).href;
   const message = [
     "Código de diseño: VG-1025", `Ver diseño en 3D: ${url}`, "", "Vasos en total: 3",
-    "Con nombre: 2", "Sin nombre: 1", "", "Lista de nombres", "1. Ana María", "2. Luca",
+    "Con nombre: 2", "Sin nombre: 1", "", "Lista de nombres", "1. [Belgrano (Córdoba)] Ana María", "2. Luca ⚽",
   ].join("\n");
   const share = receipt.getByRole("button", { name: "Compartir diseño" });
   await page.evaluate(() => {
@@ -1299,6 +1381,74 @@ test("aplica los controles contextuales de texto, trazo e imagen", async ({page}
   expect(errors).toEqual([]);
 });
 
+test("usa fuentes locales para los caracteres especiales de las 18 opciones", async ({page}) => {
+  await page.setViewportSize({ width: 1680, height: 900 });
+  await page.goto("/disenar");
+  await addFreeText(page);
+  const panel = page.getByRole("complementary", { name: "Editar pieza" });
+  await panel.getByLabel("Contenido de la pieza").fill("¿Muñoz, Sofía y Agüero?");
+  await panel.getByRole("button", { name: "Fuente", exact: true }).click();
+  await panel.getByRole("button", { name: "Collegiate Outline", exact: true }).click();
+  await expect(panel.getByRole("button", { name: "Collegiate Outline", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => page.evaluate(() => [...document.fonts].some(font =>
+    font.family === "Bungee Outline" && font.status === "loaded"))).toBe(true);
+
+  const samples = panel.locator(".piece-font-sample");
+  await expect(samples).toHaveCount(artworkFonts.length);
+  const example = "ÁÉÍÓÚÜÑ áéíóúüñ ¡¿ ºª° çã ’–€ Ő Ł Ž";
+  await samples.evaluateAll((nodes, text) => {
+    for (const node of nodes) node.textContent = text;
+  }, example);
+  await page.evaluate(async () => { await document.fonts.ready; });
+
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("DOM.enable");
+    await cdp.send("CSS.enable");
+    const { root } = await cdp.send("DOM.getDocument");
+    const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector: ".piece-font-sample" });
+    expect(nodeIds).toHaveLength(artworkFonts.length);
+    for (const [index, nodeId] of nodeIds.entries()) {
+      const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
+      expect(fonts.length, artworkFonts[index].family).toBeGreaterThan(0);
+      expect(fonts.filter(font => !font.isCustomFont), artworkFonts[index].family).toEqual([]);
+    }
+  } finally {
+    await cdp.detach();
+  }
+});
+
+test("conserva los glifos universitarios al dibujar tildes, eñes y diéresis", async ({ page }) => {
+  await page.setViewportSize({ width: 1680, height: 900 });
+  await page.addInitScript(() => {
+    const fillText = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, y, maxWidth) {
+      if (text.startsWith("GAST")) {
+        const previous = JSON.parse(sessionStorage.getItem("varsity-lettering") ?? "[]");
+        if (!previous.some((entry: { font: string; text: string }) => entry.font === this.font && entry.text === text)) {
+          sessionStorage.setItem("varsity-lettering", JSON.stringify([...previous, { font: this.font, text }]));
+        }
+      }
+      if (maxWidth === undefined) fillText.call(this, text, x, y);
+      else fillText.call(this, text, x, y, maxWidth);
+    };
+  });
+  await page.goto("/disenar");
+  await addFreeText(page);
+  const panel = page.getByRole("complementary", { name: "Editar pieza" });
+  await panel.getByLabel("Contenido de la pieza").fill("GASTÓÑÜ");
+  await panel.getByRole("button", { name: "Fuente", exact: true }).click();
+
+  for (const family of ["Collegiate Outline", "Collegiate", "College", "Athletic", "University"]) {
+    await panel.getByRole("button", { name: family, exact: true }).click();
+    await expect.poll(() => page.evaluate(font => {
+      const draws: { font: string; text: string }[] = JSON.parse(sessionStorage.getItem("varsity-lettering") ?? "[]");
+      return draws.filter(draw => draw.font.split(/\s+\d+(?:\.\d+)?px\s+/).at(-1)?.split(",")[0]
+        .replace(/^["']|["']$/g, "") === font).map(draw => draw.text);
+    }, family)).toEqual(expect.arrayContaining(["GASTONU"]));
+  }
+});
+
 test("muestra los modelos de a tres y conserva la composición elegida", async ({page})=>{
   await page.setViewportSize({width:1680,height:900});
   await page.goto("/disenar");
@@ -1471,6 +1621,9 @@ test("amplía el mismo vaso y vuelve al editor conservando el giro",async({page}
     const before=await canvas.screenshot();
     const fit=full.getByRole("button",{name:"Ajustar"});
     await expect(fit).toBeInViewport({ratio:1});
+    const angles = full.getByRole("group", { name: "Ángulos del vaso" });
+    await expect(angles.getByRole("button")).toHaveText(["Frente", "Dorso", "Manija", "Interior", "Base"]);
+    await expect(angles.getByRole("button", { name: "Base" })).toBeInViewport({ ratio: 1 });
     // Measure the printed surface, independently of focus and hover on the controls.
     async function printedHeight(){
       const png=(await canvas.screenshot({style:".cup-zoom,.cup-expand{visibility:hidden!important}"})).toString("base64");
@@ -1511,6 +1664,15 @@ test("amplía el mismo vaso y vuelve al editor conservando el giro",async({page}
     await page.mouse.move(box.width*.7,box.height/2,{steps:6});
     await page.mouse.up();
     await expect.poll(async()=>!(await canvas.screenshot()).equals(before)).toBe(true);
+    if (size.width === 1440) {
+      const views = new Set<string>();
+      for (const label of ["Manija", "Interior", "Base"]) {
+        await angles.getByRole("button", { name: label, exact: true }).click();
+        const image = await canvas.screenshot({ style: ".cup-zoom,.cup-expand{visibility:hidden!important}" });
+        views.add(image.toString("base64"));
+      }
+      expect(views.size).toBe(3);
+    }
     if(size.width===820)await page.keyboard.press("Escape");
     else await full.getByRole("button",{name:"Volver al editor"}).click();
     await expect(full).toHaveCount(0);
@@ -1753,6 +1915,54 @@ test("amplía franjas y laureles y busca banderas y emojis",async({page})=>{
   expect((await page.request.get("/flags/jp")).headers()["content-type"]).toContain("image/svg+xml");
   await dialog.getByRole("button",{name:"Japón"}).click();
   await expect.poll(()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)!).details.at(-1).symbol,DRAFT_STORAGE_KEY)).toBe("flag:jp");
+});
+
+test("busca escudos de equipos e inserta una capa que se conserva al recargar", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("response", response => {
+    if (response.url().includes("/escudos/") && response.status() >= 400) errors.push(response.url());
+  });
+  await page.goto("/disenar");
+  await expect(page.getByRole("button", { name: "Cargar plantilla", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Agregar detalles" }).click();
+  const catalog = page.getByRole("dialog", { name: "Catálogo de detalles" });
+  await catalog.getByRole("tab", { name: "Equipos" }).click();
+  const search = catalog.getByRole("searchbox", { name: "Buscar equipo" });
+  await search.fill("velez");
+  await expect(catalog.getByRole("button", { name: "Vélez Sarsfield" })).toBeEnabled();
+  await search.fill("equipo inexistente");
+  await expect(catalog.getByRole("status")).toHaveText("No encontramos equipos con esa búsqueda.");
+  await search.fill("xeneize");
+  const club = catalog.getByRole("button", { name: "Boca Juniors" });
+  await expect(club).toBeEnabled();
+  const response = await page.request.get("/escudos/5.png");
+  expect(response.headers()["content-type"]).toContain("image/png");
+  const countGoldPixels = () => page.locator(".konva-wrap canvas").first().evaluate((canvas: HTMLCanvasElement) => {
+    const pixels = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height).data;
+    let count = 0;
+    for (let index = 0; index < pixels.length; index += 4) {
+      if (pixels[index] > 215 && pixels[index + 1] > 150 && pixels[index + 2] < 65) count++;
+    }
+    return count;
+  });
+  const initialGoldPixels = await countGoldPixels();
+  await club.click();
+  await expect(catalog).toHaveCount(0);
+  await expect(page.getByRole("complementary", { name: "Editar pieza" })).toHaveAttribute("title", "Boca Juniors");
+  const savedTeam = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)!).details.find(
+    (detail: { symbol: string }) => detail.symbol === "team:5"
+  ), DRAFT_STORAGE_KEY);
+  await expect.poll(savedTeam).toMatchObject({ kind: "team", label: "Boca Juniors" });
+  await expect.poll(countGoldPixels).toBeGreaterThan(initialGoldPixels);
+
+  const crestReload = page.waitForResponse(response => response.url().endsWith("/escudos/5.png"));
+  await page.reload();
+  expect([200, 304]).toContain((await crestReload).status());
+  await expect.poll(savedTeam).toMatchObject({ kind: "team", label: "Boca Juniors" });
+  await expect.poll(countGoldPixels).toBeGreaterThan(initialGoldPixels);
+  expect(errors).toEqual([]);
 });
 
 test("carga banderas en celular y dibuja la bandera elegida en el lienzo",async({browser})=>{

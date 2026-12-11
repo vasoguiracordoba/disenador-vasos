@@ -11,15 +11,16 @@ import { ColorChoice, InkContext } from "./color-choice";
 import { PieceIcon } from "./piece-icon";
 import { PieceAdjustment } from "./piece-adjustment";
 import { PhoneCountryPicker } from "./phone-country-picker";
+import { nameRowLabel, rowsWithDetails, type NameRow } from "@/lib/name-details";
 import { OrderNames, OrderQuantity } from "./order-fields";
 import { loadArtworkFonts, loadCanvasFont } from "./designer-fonts";
-import { artworkFonts, freeTextFont } from "@/lib/artwork-fonts";
+import { artworkFonts, artworkFontStack, freeTextFont } from "@/lib/artwork-fonts";
 import { useImageAssets, type EditableImage } from "./use-image-assets";
 import { runImageJob } from "@/lib/image-processing/client";
 import { checkDimensions, validateUpload } from "@/lib/image-processing/validation";
 import { imageSizeOnCanvas } from "@/lib/image-processing/types";
 import { EditorTour } from "./editor-tour";
-import { printStrip, sheetWidth } from "@/lib/print-layout";
+import { printStrip, sheetWidth, sideMargin } from "@/lib/print-layout";
 import { contactPhoneFields, defaultPhoneCountry, internationalContactPhone, queryContactPhoneFields } from "@/lib/contact-phone";
 import { encodeOrderLayers } from "@/lib/order-layers";
 import { sendOrderPayload } from "@/lib/order-transfer-client";
@@ -27,13 +28,18 @@ import { privacyPolicyHref, privacyPolicyVersion } from "@/lib/privacy-policy";
 import type { StoredImage } from "@/lib/image-processing/draft-images";
 import { discardSubmittedDraft, resumeSubmittedDraftCleanup } from "@/lib/submitted-draft";
 import { ReplaceReference } from "./replace-reference";
+import { ReplaceAdminTemplate } from "./replace-admin-template";
+import { composeReconstructedDraft } from "@/lib/reference-design";
 import { OrderReceipt, OrderSending } from "./order-receipt";
-import { artworkInk, createPieceId, defaultPieceFont, designPalette, removePaletteColor, withPalette, orderedPieces, textKey, textLabels, type PieceStyle, createDetail, EMPTY_DRAFT, DRAFT_STORAGE_KEY, type DesignDraft, type DetailKind, formatName, getNames, hasStudentNamePlacement, isContactComplete, isCupQuantity, minCupQuantity, orderNamesDraft, maxPieceScale, minPieceScale, parseStoredDraft, restoreDraftStartMode } from "@/lib/design";
+import { artworkInk, createPieceId, defaultPieceFont, designPalette, removePaletteColor, withPalette, orderedPieces, textKey, textLabels, type PieceStyle, createDetail, EMPTY_DRAFT, DRAFT_STORAGE_KEY, type DesignDraft, type DetailKind, formatName, getNames, hasStudentNamePlacement, isContactComplete, isCupQuantity, minCupQuantity, nameFields, orderNamesDraft, maxPieceScale, minPieceScale, parseStoredDraft, restoreDraftStartMode } from "@/lib/design";
 
 
 function nextPieceOrder(draft: DesignDraft) {
   return Object.values(draft.pieces).reduce((top, piece) => Math.max(top, piece.order ?? 0), 0) + 1;
 }
+
+// At the print aspect ratio this fits in the server's 4 MiB PNG limit, even at four bytes per pixel.
+const adminPreviewWidth = 1100;
 
 function readContactQuery(): Partial<Pick<DesignDraft, "customerName" | "customerPhone" | "customerPhoneCountry" | "customerPhoneFromLink">> {
   const url = new URL(window.location.href);
@@ -63,7 +69,7 @@ function focusDesktopText(input: HTMLTextAreaElement | null) {
 async function loadCanvas() {
   const [module] = await Promise.all([
     import("./design-canvas"),
-    Promise.all(["Impact", freeTextFont].map(loadCanvasFont)),
+    Promise.all(["Impact", freeTextFont].map(font => loadCanvasFont(font))),
   ]);
   return module;
 }
@@ -77,12 +83,14 @@ type TeamEdit = {
 };
 export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
   const isTeamEdit = Boolean(teamEdit);
+  const canReplaceTemplate = isTeamEdit && !teamEdit?.customer;
   const [visibleModels, setVisibleModels] = useState(3);
   const [mobilePanel, setMobilePanel] = useState("Editor");
   const paletteDialog = useRef<HTMLDialogElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const inspectorRef = useRef<HTMLElement>(null);
   const geometryRef = useRef<((patch: PieceStyle) => PieceStyle) | null>(null);
+  const drawForSaveRef = useRef<((minimumWidth?: number) => HTMLCanvasElement | null) | null>(null);
   const [menu, setMenu] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [privacyAccepted, setPrivacyAccepted] = useState(false);
@@ -95,7 +103,7 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
   const [studentNameMode, setStudentNameMode] = useState<"start" | "add" | "remove" | null>(null);
   const [studentNameEntry, setStudentNameEntry] = useState("");
   const [nameEntry, setNameEntry] = useState("");
-  const [quantityEntry, setQuantityEntry] = useState(String(minCupQuantity));
+  const [invalidQuantityEntry, setInvalidQuantityEntry] = useState<string>();
   const fileRef = useRef<HTMLInputElement>(null);
   const [past, setPast] = useState<DesignDraft[]>([]);
   const [future, setFuture] = useState<DesignDraft[]>([]);
@@ -166,17 +174,17 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
           if (!listeners.size) { clearTimeout(timer); timer = undefined; }
         };
       },
-      captureTemplate() {
-        const source = latest;
+      captureTemplate(source = latest, maxSize = 1024) {
         if (!source?.height) return null;
         const strip = printStrip(source.width);
         if (!strip.width) return null;
-        const scale = Math.min(1, 1024 / Math.max(strip.width, source.height));
+        const scale = Math.min(1, maxSize / Math.max(strip.width, source.height));
         const output = document.createElement("canvas");
         output.width = Math.max(1, Math.round(strip.width * scale));
         output.height = Math.max(1, Math.round(source.height * scale));
         const context = output.getContext("2d");
         if (!context) return null;
+        context.imageSmoothingQuality = "high";
         context.drawImage(source, strip.x, 0, strip.width, source.height, 0, 0, output.width, output.height);
         return output.toDataURL("image/png");
       },
@@ -196,7 +204,7 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
     }
     setDraft(initialDraft);
     if (!teamEdit?.draft && (!stored || savedDraft.studentNamePlacementPrompted === false)) setStudentNameMode("start");
-    setQuantityEntry(String(savedDraft.cupQuantity ?? minCupQuantity));
+    setInvalidQuantityEntry(undefined);
     setPast([]); setFuture([]);
     setHydrated(true);
   }, [isTeamEdit, teamEdit?.draft]);
@@ -220,6 +228,13 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
     setDraft(next);
   }
   function update<K extends keyof DesignDraft>(key: K, value: DesignDraft[K]) { commit({ ...draft, [key]: value }); }
+  function updateOrderNames(rows: NameRow[]) {
+    const next = { ...draft, ...nameFields(rows) };
+    const addedNames = rows.length > orderNames.rows.length;
+    if (!teamEdit || (!teamEdit.customer && addedNames)) next.cupQuantity = Math.max(orderQuantity, rows.length);
+    if (!teamEdit && addedNames && Number(quantityEntry) < rows.length) setInvalidQuantityEntry(undefined);
+    commit(next);
+  }
   function undo() {
     const previous = past.at(-1);
     if (!previous || gestureDraft) return;
@@ -303,7 +318,7 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
   }, [beginInteraction]);
   const updatePieceLive = useCallback((id: string, patch: PieceStyle) => {
     setDraft(current => ({ ...current, pieces: { ...current.pieces, [id]: { ...current.pieces[id], ...patch } } }));
-  }, []);
+  }, [setDraft]);
   const endInteraction = useCallback(() => {
     const initial = interactionStartRef.current;
     if (!initial) return;
@@ -321,7 +336,7 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
   async function submitDesign() {
     if (sending || receipt || uploadingImage || !canConfirmDesign || !contactPhone || !privacyAccepted) return;
     const cupQuantity = Number(quantityEntry);
-    const submission = { ...draft, names: orderNames.submitted, cupQuantity, customerPhone: contactPhone, customerPhoneCountry: phoneFields.country };
+    const submission = { ...draft, names: orderNames.submitted, nameDetails: orderNames.nameDetails, cupQuantity, customerPhone: contactPhone, customerPhoneCountry: phoneFields.country };
     delete submission.customerPhoneFromLink;
     setSending(true); setSendError("");
     try {
@@ -346,7 +361,7 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
       }
       setReceipt({
         code: data.code, viewCode: typeof data.viewCode === "string" && data.viewCode ? data.viewCode : data.code,
-        image, names: getNames(submission.names), quantity: cupQuantity,
+        image, names: rowsWithDetails(getNames(submission.names), submission.nameDetails).map(nameRowLabel), quantity: cupQuantity,
       });
       void discardSubmittedDraft(key).catch(() => undefined);
     } catch (error) { setSendError(error instanceof Error ? error.message : "Error de envío. Reintentá."); }
@@ -359,22 +374,60 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
   }
   const missingLogos = Object.entries(draft.pieces).filter(([, p]) => p.asset && !p.hidden && !images[p.asset]);
   async function saveTeamDesign() {
-    if (!teamEdit || sending) return;
+    if (!teamEdit || sending || uploadingImage || gestureDraft) return;
+    const namesChanged = !!nameEntry.trim() || draft.names !== teamEdit.draft.names ||
+      JSON.stringify(draft.nameDetails ?? []) !== JSON.stringify(teamEdit.draft.nameDetails ?? []);
+    if (hasNamePlacement && namesChanged && (orderNames.invalid || !isCupQuantity(draft.cupQuantity ?? minCupQuantity, orderNames.count))) {
+      namesDialog.current?.showModal();
+      return;
+    }
     setSending(true);
     try {
       if (missingLogos.length) throw new Error("Reponé los logos originales antes de guardar la nueva muestra.");
       await loadArtworkFonts(draft);
-      const snapshot = preview.captureTemplate();
+      const maxPreviewWidth = canReplaceTemplate ? adminPreviewWidth : undefined;
+      const canvas = drawForSaveRef.current?.(maxPreviewWidth && Math.ceil(maxPreviewWidth / (1 - sideMargin * 2)));
+      if (!canvas) throw new Error("Esperá a que cargue la plantilla.");
+      const snapshot = preview.captureTemplate(canvas, maxPreviewWidth);
       if (!snapshot) throw new Error("Esperá a que cargue la plantilla.");
-      await teamEdit.save(draft, snapshot, await encodeOrderLayers(draft, imageAssets));
+      const submitted = hasNamePlacement ? { ...draft, names: orderNames.submitted, nameDetails: orderNames.nameDetails } : draft;
+      await teamEdit.save(submitted, snapshot, await encodeOrderLayers(submitted, imageAssets));
     } catch (error) { teamEdit.onSaveError(error instanceof Error ? error.message : "No pudimos guardar el diseño."); }
     finally { setSending(false); }
+  }
+  function applyAdminTemplate({ blob, width, height }: { blob: Blob; width: number; height: number }) {
+    const current = latestDraft.current;
+    const asset = createPieceId();
+    const pieceId = "logo:" + asset;
+    const template = composeReconstructedDraft(asset, "#ffffff");
+    const fit = Math.min(720 / width, 560 / height);
+    const horizontalScale = 1 - sideMargin * 2;
+    const strip = printStrip(720);
+    // A shared template already excludes the lateral margins. Allow for rounding on export and resize.
+    const sharedTemplate = Math.abs(width - height * strip.width / 560) <= width * 0.01;
+    const artworkWidth = width * fit * horizontalScale;
+    const artworkHeight = height * fit;
+    template.pieces[pieceId] = {
+      asset, label: "Plantilla cargada",
+      ...(sharedTemplate ? { x: strip.x, y: 0, imageSize: strip.width, scaleY: 560 * width / (strip.width * height) } : {
+        x: (720 - artworkWidth) / 2, y: (560 - artworkHeight) / 2,
+        imageSize: Math.min(720, Math.max(width, height) * fit), scale: horizontalScale, scaleY: 1,
+      }),
+    };
+    // History retains the previous assets and the save only includes assets used by the active draft.
+    registerImage(asset, blob);
+    commit({
+      ...template, customerName: current.customerName, customerPhone: current.customerPhone,
+      customerPhoneCountry: current.customerPhoneCountry, names: current.names, nameDetails: current.nameDetails, cupQuantity: current.cupQuantity,
+    }, current);
+    selectPiece(null);
+    setEditingImage(null);
   }
   function applyTeamReference(composition: DesignDraft, assets: Record<string, StoredImage>) {
     replaceImages(assets);
     setDraft({
       ...composition, customerName: draft.customerName, customerPhone: draft.customerPhone,
-      customerPhoneCountry: draft.customerPhoneCountry, names: draft.names, cupQuantity: draft.cupQuantity
+      customerPhoneCountry: draft.customerPhoneCountry, names: draft.names, nameDetails: draft.nameDetails, cupQuantity: draft.cupQuantity
     });
     setPast([]);
     setFuture([]);
@@ -430,7 +483,9 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
 
   const names = useMemo(() => getNames(draft.names), [draft.names]);
   const hasNamePlacement = hasStudentNamePlacement(draft);
-  const orderNames = hasNamePlacement ? orderNamesDraft(names, nameEntry) : orderNamesDraft([], "");
+  const orderNames = hasNamePlacement ? orderNamesDraft(names, nameEntry, draft.nameDetails) : orderNamesDraft([], "");
+  const orderQuantity = Math.max(draft.cupQuantity ?? minCupQuantity, orderNames.rows.length);
+  const quantityEntry = invalidQuantityEntry ?? String(orderQuantity);
   const phoneFields = contactPhoneFields(draft.customerPhone, draft.customerPhoneCountry);
   const contactPhone = internationalContactPhone(phoneFields.number, phoneFields.country);
   const invalidLinkedPhone = draft.customerPhoneFromLink === false && !contactPhone;
@@ -442,7 +497,7 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
   const key = id ? textKey(id) : undefined;
   const piece = (id && draft.pieces[id]) || {};
   const isLogo = id?.split(":")[0] === "logo" && !!logoUrl;
-  const hasInk = !isLogo && selectedDetail?.kind !== "emoji" && !selectedDetail?.symbol.startsWith("flag:");
+  const hasInk = !isLogo && selectedDetail?.kind !== "emoji" && selectedDetail?.kind !== "team" && !selectedDetail?.symbol.startsWith("flag:");
   const imagePiece = editingImage ? draft.pieces[editingImage] : undefined;
   const currentImage = imagePiece?.asset ? imageAssets[imagePiece.asset] : undefined;
   const originalId = imagePiece?.originalAsset && imageAssets[imagePiece.originalAsset] ? imagePiece.originalAsset : imagePiece?.asset;
@@ -613,12 +668,14 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
             <footer><button type="button" onClick={addColor}><PieceIcon name="Agregar" />Agregar color</button><button type="button" onClick={shuffleColors}><PieceIcon name="Mezclar" />Cambiar combinación</button></footer>
           </dialog>
           <div className="canvas-history"><div role="group" aria-label="Historial del diseño" data-tour-target="history">
-            <button type="button" aria-label="Deshacer" title="Deshacer" disabled={!past.length || !!gestureDraft} onClick={undo}><PieceIcon name="Deshacer" /></button>
-            <button type="button" aria-label="Rehacer" title="Rehacer" disabled={!future.length || !!gestureDraft} onClick={redo}><PieceIcon name="Rehacer" /></button>
+            <button type="button" aria-label="Deshacer" title="Deshacer" disabled={!past.length || !!gestureDraft || sending} onClick={undo}><PieceIcon name="Deshacer" /></button>
+            <button type="button" aria-label="Rehacer" title="Rehacer" disabled={!future.length || !!gestureDraft || sending} onClick={redo}><PieceIcon name="Rehacer" /></button>
           </div>{!showTemplates && <ReplaceReference disabled={sending || uploadingImage || !!gestureDraft}
             onApply={teamEdit ? applyTeamReference : undefined} />}
+            {canReplaceTemplate && <ReplaceAdminTemplate disabled={!hydrated || sending || uploadingImage || !!gestureDraft}
+              hasNames={names.length > 0} onApply={applyAdminTemplate} />}
             {(!teamEdit || teamEdit.customer) && <EditorTour root={mainRef} revising={teamEdit?.customer} ready={hydrated && !studentNameMode && (!showTemplates || mobilePanel === "Editor")} />}</div>
-          <div className="canvas-zone canvas-zone-pro" data-tour-target="canvas"><div className="canvas-frame"><DesignCanvas images={images} geometryRef={geometryRef} inspectorRef={inspectorRef} inspectorOpen={!!menu} inspectorVisible={!detailsOpen} draft={draft} logoUrl={logoUrl} onSelectDetail={selectPiece} selected={id} onPieceFinish={updatePieceLive} onInteractionStart={startCanvasInteraction} onInteractionEnd={endInteraction} onPreviewChange={preview.publish} /></div></div>
+          <div className="canvas-zone canvas-zone-pro" data-tour-target="canvas"><div className="canvas-frame"><DesignCanvas images={images} geometryRef={geometryRef} drawForSaveRef={isTeamEdit ? drawForSaveRef : undefined} inspectorRef={inspectorRef} inspectorOpen={!!menu} inspectorVisible={!detailsOpen} draft={draft} logoUrl={logoUrl} onSelectDetail={selectPiece} selected={id} onPieceFinish={updatePieceLive} onInteractionStart={startCanvasInteraction} onInteractionEnd={endInteraction} onPreviewChange={preview.publish} /></div></div>
           <div className="piece-actions" role="group" aria-label="Herramientas del diseño" data-tour-target="tools">
             <button type="button" aria-haspopup="dialog" onClick={() => textDialog.current?.showModal()}><PieceIcon name="Texto" /><span>Agregar texto</span></button>
             <button type="button" disabled={uploadingImage} title={missingLogos.length ? "Volver a cargar la imagen" : "Agregar imagen"} onClick={() => fileRef.current?.click()}><PieceIcon name="Imagen" /><span>{uploadingImage ? "Analizando…" : "Imagen"}</span></button>
@@ -674,7 +731,7 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
                   return <button type="button" key={family} aria-pressed={selected}
                     onClick={() => { if (!selected) editPiece({ font: family, fontStretch: undefined }); }}>
                     <span>{label}</span>
-                    <span aria-hidden="true" className="piece-font-sample" style={{ fontFamily: family }}>Tu texto</span>
+                    <span aria-hidden="true" className="piece-font-sample" style={{ fontFamily: artworkFontStack(family) }}>Tu texto</span>
                   </button>;
                 })}
               </div>}
@@ -709,7 +766,19 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
         <aside className="preview-panel preview-panel-pro">
           <div className="preview-heading" data-tour-target="preview"><div><p className="panel-kicker">Vista oficial</p><h2 className="panel-title">Así queda tu vaso</h2></div><span>● EN VIVO</span></div>
           <CupViewer subscribe={preview.subscribe} />
-          {teamEdit ? <><button type="button" className="button full-button team-save-action" data-tour-target="prepare" disabled={sending} onClick={saveTeamDesign}><PieceIcon name="Guardar" />{saveLabel}</button>
+          {teamEdit ? <>
+            <button type="button" className="button full-button" aria-haspopup="dialog" disabled={sending} onClick={() => namesDialog.current?.showModal()}>
+              <PieceIcon name="Editar" /> Personalizar nombres
+            </button>
+            <dialog ref={namesDialog} className="names-dialog" aria-labelledby="edit-order-names-title">
+              <h2 id="edit-order-names-title">Personalizar los vasos</h2>
+              <p>{draft.cupQuantity ?? minCupQuantity} vasos en el pedido.</p>
+              <OrderNames model={orderNamesDraft(names, nameEntry, draft.nameDetails)} entry={nameEntry} onEntryChange={setNameEntry}
+                onChange={updateOrderNames} disabled={sending} unavailable={!hasNamePlacement} initiallyOpen />
+              {orderNames.count > (draft.cupQuantity ?? minCupQuantity) && <p className="warning-notice" role="alert">Hay más nombres que vasos. Quitá los nombres excedentes antes de guardar.</p>}
+              <div className="name-detail-actions"><button type="button" className="button button-primary" onClick={() => namesDialog.current?.close()}>Volver al diseño</button></div>
+            </dialog>
+            <button type="button" className="button full-button team-save-action" data-tour-target="prepare" disabled={sending} onClick={saveTeamDesign}><PieceIcon name="Guardar" />{saveLabel}</button>
             <button type="button" className="inline-action team-return-action" disabled={sending} onClick={teamEdit.cancel}><PieceIcon name="Volver" />{teamEdit.customer ? "Volver a la vista 3D" : "Volver al pedido"}</button></> : <>
             <button className="button full-button" type="button" data-tour-target="prepare" aria-haspopup="dialog"
               disabled={sending} onClick={prepareDesign}>Preparar diseño <span aria-hidden="true">→</span></button>
@@ -760,9 +829,17 @@ export function DesignerWorkspace({ teamEdit }: { teamEdit?: TeamEdit } = {}) {
                     <PieceIcon name="Bloqueado" />WhatsApp completado desde el enlace.
                   </p>}
                 </fieldset>
-                <OrderQuantity value={quantityEntry} onChange={setQuantityEntry} disabled={sending} nameCount={orderNames.count} />
+                <OrderQuantity value={quantityEntry} disabled={sending} nameCount={orderNames.count} onChange={value => {
+                  const quantity = Number(value);
+                  if (isCupQuantity(quantity, orderNames.count)) {
+                    setInvalidQuantityEntry(undefined);
+                    setDraft({ ...draft, cupQuantity: quantity });
+                  } else {
+                    setInvalidQuantityEntry(value);
+                  }
+                }} />
                 <OrderNames model={orderNames} entry={nameEntry} onEntryChange={setNameEntry}
-                  onChange={names => update("names", names)} disabled={sending} unavailable={!hasNamePlacement} />
+                  onChange={updateOrderNames} disabled={sending} unavailable={!hasNamePlacement} />
                 <div className="order-privacy">
                   <label className="order-privacy-check">
                     <input type="checkbox" checked={privacyAccepted} required aria-describedby="order-privacy-help"

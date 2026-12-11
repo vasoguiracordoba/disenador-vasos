@@ -118,6 +118,13 @@
 }
 
 @font-face {
+  font-family: "Bungee Outline";
+  src: url("/fonts/catalog/bungee-outline.ttf") format("truetype");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
   font-family: "Times New Roman";
   src: url("/fonts/catalog/times-new-roman-bold.ttf");
   font-weight: 400 700;

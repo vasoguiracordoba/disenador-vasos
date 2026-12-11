@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { PDFDocument } from "pdf-lib";
+import { matchesProductionPdf, readProductionPdf } from "@/lib/production-pdf-request";
 import { z } from "zod";
 import { designDraftSchema, restoreDraftStartMode } from "@/lib/design";
 import { customerCanEditStatus } from "@/lib/order-edit";
@@ -7,9 +7,10 @@ import { orderLayerIds, orderLayerPath } from "@/lib/order-layers";
 import { orderReference } from "@/lib/order-reference";
 import { productionAdmin, productionResponse as reply } from "@/lib/production-admin";
 import { driveAccess, driveConfig, DriveError, driveRootReady, reserveDriveIds, writeProductionPdf } from "@/lib/production-drive";
-import { maxProductionPdfBytes, productionFolderName, productionNames, productionPoints } from "@/lib/production-layout";
+import { maxProductionPdfBytes, productionFolderName, productionNames } from "@/lib/production-layout";
 import { receiveTransfer, reserveTransfer } from "@/lib/order-transfer-server";
 import { transferHeader } from "@/lib/order-transfer-parts";
+import { removeDiscardedOrderVersions } from "@/lib/order-version-files";
 
 export const maxDuration = 180;
 type Context = { params: Promise<{ id: string }> };
@@ -31,23 +32,6 @@ export async function PUT(request: Request, { params }: Context) {
   return reserveTransfer(request, db, transferScope(id, revision.data), maxProductionPdfBytes);
 }
 
-async function readPdf(request: Request) {
-  if (request.headers.get("content-type") !== "application/pdf" || Number(request.headers.get("content-length")) > maxProductionPdfBytes) return;
-  const reader = request.body?.getReader();
-  if (!reader) return;
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    length += value.length;
-    if (length > maxProductionPdfBytes) { await reader.cancel(); return; }
-    chunks.push(value);
-  }
-  const pdf = Buffer.concat(chunks, length);
-  return pdf.subarray(0, 5).toString("ascii") === "%PDF-" ? pdf : undefined;
-}
-
 export async function POST(request: Request, { params }: Context) {
   const { id } = await params;
   const parsedRevision = validRevision.safeParse(request.headers.get("x-order-revision"));
@@ -63,7 +47,8 @@ export async function POST(request: Request, { params }: Context) {
   const { data: order, error } = await db.from("design_orders").select(orderColumns).eq("id", id).eq("deletion_pending", false).maybeSingle();
   if (error || !order) return reply({ message: "No pudimos recuperar el pedido." }, error ? 503 : 404);
   if (order.status === "en_produccion" && order.production_folder_id && order.production_file_id) {
-    return reply({ folderId: order.production_folder_id, fileId: order.production_file_id });
+    const cleaned = await removeDiscardedOrderVersions(db, id);
+    return reply({ folderId: order.production_folder_id, fileId: order.production_file_id, cleanupPending: !cleaned });
   }
   if (order.updated_at !== revision || !customerCanEditStatus(order.status)) {
     return reply({ message: "El pedido cambió o su estado ya no permite generar el PDF. Actualizá el detalle." }, 409);
@@ -79,17 +64,11 @@ export async function POST(request: Request, { params }: Context) {
   catch (error) { return reply({ message: (error as Error).message }, 409); }
   const pdf = request.headers.has(transferHeader)
     ? await receiveTransfer(request, db, transferScope(id, revision), maxProductionPdfBytes).catch(() => null)
-    : await readPdf(request);
+    : await readProductionPdf(request);
   if (!pdf || pdf.subarray(0, 5).toString("ascii") !== "%PDF-") {
     return reply({ message: "El PDF es inválido, supera 60 MB o la carga quedó incompleta. Volvé a intentar." }, 400);
   }
-  try {
-    const document = await PDFDocument.load(pdf, { updateMetadata: false, throwOnInvalidObject: true });
-    if (document.getPageCount() !== pageCount || document.getPages().some(page => {
-      const { width, height } = page.getSize();
-      return Math.abs(width - productionPoints.width) > .01 || Math.abs(height - productionPoints.height) > .01;
-    })) throw new Error();
-  } catch {
+  if (!await matchesProductionPdf(pdf, pageCount)) {
     return reply({ message: "El PDF no coincide con la cantidad de vasos o el formato de 27 × 21 cm." }, 400);
   }
 
@@ -127,7 +106,8 @@ export async function POST(request: Request, { params }: Context) {
       production_exported_at: new Date().toISOString(), production_source_revision: revision,
     }).eq("id", id).eq("updated_at", revision!).eq("status", order.status).eq("deletion_pending", false).select("id").maybeSingle();
     if (updated.error || !updated.data) throw new DriveError("El pedido cambió durante la carga. Reabrilo para generar el PDF vigente.", 409);
-    return reply({ folderId, fileId });
+    const cleaned = await removeDiscardedOrderVersions(db, id);
+    return reply({ folderId, fileId, cleanupPending: !cleaned });
   } catch (error) {
     if (error instanceof DriveError) return reply({ message: error.message }, error.status);
     console.error("Falló la exportación de producción", orderReference(order.order_number));

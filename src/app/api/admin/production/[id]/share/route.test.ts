@@ -3,11 +3,12 @@ import { expect, it, vi } from "vitest";
 import { createDefaultDraft } from "../../../../../../lib/design";
 import { productionAdmin } from "@/lib/production-admin";
 import { GET, PATCH } from "./route";
+import type { AdjustmentRow } from "../../../../../../lib/production-adjustments";
 
 vi.mock("@/lib/design", () => import("../../../../../../lib/design"));
 vi.mock("@/lib/order-reference", () => import("../../../../../../lib/order-reference"));
 vi.mock("@/lib/order-status", () => import("../../../../../../lib/order-status"));
-vi.mock("@/lib/production-layout", () => import("../../../../../../lib/production-layout"));
+vi.mock("@/lib/production-adjustments-server", () => import("../../../../../../lib/production-adjustments-server"));
 vi.mock("@/lib/production-admin", async () => ({
   ...await import("../../../../../../lib/production-admin"),
   productionAdmin: vi.fn(),
@@ -24,11 +25,12 @@ const request = () => GET(new Request("http://localhost", { headers: { Authoriza
   params: Promise.resolve({ id }),
 });
 
-function mockOrders(row: typeof order, exported: typeof folder | null = folder) {
+function mockOrders(row: typeof order, exported: typeof folder | null = folder, adjustments: AdjustmentRow[] = []) {
   const from = vi.fn((table: string) => {
     const query = {
       select: () => query,
       eq: vi.fn(() => query),
+      order: async () => ({ data: adjustments, error: null }),
       maybeSingle: async () => ({ data: table === "design_orders" ? row : exported, error: null }),
     };
     return query;
@@ -105,4 +107,23 @@ it("rechaza una selección inválida, un pedido fuera de producción y un solici
   expect((await patch("lente")).status).toBe(409);
   vi.mocked(productionAdmin).mockResolvedValueOnce(undefined);
   expect((await patch("lente")).status).toBe(403);
+});
+
+it("lista nombres adicionales y conserva el enlace de la misma carpeta", async () => {
+  mockOrders(order, folder, [{ id, revision: 1, kind: "add", quantity: 3, names: ["Flavia", "Darío"], done: true, file_id: "extra" }]);
+  const { message } = await (await request()).json();
+  expect(message).toContain("https://drive.google.com/drive/folders/drive-folder");
+  expect(message).toContain("33 en total · 4 con nombre · 29 sin nombre");
+  expect(message).toContain("Adicional 1 · 3 vasos · 2 con nombre · 1 sin nombre\n1. Flavia\n2. Darío");
+});
+
+it("comparte solo los vasos vigentes después de reducir y espera los ajustes pendientes", async () => {
+  const reduced: AdjustmentRow = { id, revision: 1, kind: "reduce", quantity: 18, names: ["José María"], done: true, file_id: "drive-file" };
+  mockOrders(order, folder, [reduced]);
+  const { message } = await (await request()).json();
+  expect(message).toContain("18 en total · 1 con nombre · 17 sin nombre");
+  expect(message).toContain("1. José María");
+  expect(message).not.toContain("Lucía");
+  mockOrders(order, folder, [{ ...reduced, done: false }]);
+  expect((await request()).status).toBe(409);
 });

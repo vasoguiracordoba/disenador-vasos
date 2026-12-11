@@ -113,7 +113,7 @@ it("expone solo piezas visuales al reconstruir un pedido antiguo", async () => {
   const { maybeSingle } = setup({ image_path: "old.png" });
   maybeSingle.mockResolvedValueOnce({ data: { image_path: "old.png" } }).mockResolvedValueOnce({
     data: { design: {
-      ...createDefaultDraft(), customerName: "Cliente", customerPhone: "+5493515551234", names: "Persona del curso",
+      ...createDefaultDraft(), customerName: "Cliente", customerPhone: "+5493515551234", names: "Persona del curso", nameDetails: [{ kind: "team", symbol: "team:19", position: "after" }],
       pieces: { "slogan:custom": { text: "Promo", asset: "private-key", originalAsset: "private-original" } },
     } },
   });
@@ -121,6 +121,6 @@ it("expone solo piezas visuales al reconstruir un pedido antiguo", async () => {
   expect(response.status).toBe(200);
   const artwork = await response.json();
   expect(artwork.pieces).toEqual({ "slogan:custom": { text: "Promo" } });
-  for (const key of ["names", "customerName", "customerPhone"]) expect(artwork).not.toHaveProperty(key);
+  for (const key of ["names", "nameDetails", "customerName", "customerPhone"]) expect(artwork).not.toHaveProperty(key);
   expect(orderImageResponse).not.toHaveBeenCalled();
 });

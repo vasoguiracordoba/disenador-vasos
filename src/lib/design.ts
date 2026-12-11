@@ -1,3 +1,4 @@
+import { detailsFromRows, nameDetailSchema, rowsWithDetails, splitNameDetail, type NameDetail, type NameRow } from "./name-details";
 import {modelVector,vectorIds} from "./model-vectors";
 import {catalogEdition, catalogOutline} from "./egresados-catalog";
 import {freeTextFont} from "./artwork-fonts";
@@ -28,7 +29,7 @@ export function createPieceId():string {
   const hex=Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
   return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join("-");
 }
-export const detailKinds = ["line", "laurel", "emoji", "flag"] as const;
+export const detailKinds = ["line", "laurel", "emoji", "flag", "team"] as const;
 export type DetailKind = (typeof detailKinds)[number];
 
 const designDetailSchema = z.object({
@@ -87,7 +88,7 @@ export const designDraftSchema = z.object({
   printColor: z.string().regex(/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i), extraColor: z.string().regex(/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i),
   fontSize: z.number().min(28).max(100), headlineX: z.number().min(-100).max(650),
   headlineY: z.number().min(0).max(500), sloganX: z.number().min(-100).max(650),
-  sloganY: z.number().min(0).max(500), names: z.string().max(maxOrderNamesLength),
+  sloganY: z.number().min(0).max(500), names: z.string().max(maxOrderNamesLength), nameDetails: z.array(nameDetailSchema.nullable()).max(maxOrderNames).optional(),
   customerName: z.string().max(100), customerPhone: z.string().max(30),
   customerPhoneCountry: z.string().regex(/^[A-Z]{2}$/).optional(),
   customerPhoneFromLink: z.boolean().optional(),
@@ -97,7 +98,7 @@ export const designDraftSchema = z.object({
 });
 export type DesignDraft = z.infer<typeof designDraftSchema>;
 export const publicArtworkSchema = designDraftSchema.omit({
-  names: true, customerName: true, customerPhone: true, customerPhoneCountry: true, customerPhoneFromLink: true,
+  names: true, nameDetails: true, customerName: true, customerPhone: true, customerPhoneCountry: true, customerPhoneFromLink: true,
   initialTemplate: true, templateApplied: true, cupQuantity: true, studentNamePlacementPrompted: true,
 }).extend({ pieces: z.record(z.string(), pieceStyle.omit({ label: true, asset: true, originalAsset: true })).default({}) });
 export type PublicArtwork = z.infer<typeof publicArtworkSchema>;
@@ -226,11 +227,20 @@ export function parseOrderNameEntry(value: string) {
     .filter(Boolean);
 }
 
-export function orderNamesDraft(names: string[], entry: string) {
+export function nameFields(rows: NameRow[]) {
+  return { names: rows.map(row => row.name).join("\n"), nameDetails: detailsFromRows(rows) };
+}
+
+export function orderNamesDraft(names: string[], entry: string, details?: (NameDetail | null)[]) {
   const pending = parseOrderNameEntry(entry);
-  const submitted = [...names, ...pending].join("\n");
-  const count = names.length + pending.length;
-  return { names, pending, submitted, count, invalid: count > maxOrderNames || submitted.length > maxOrderNamesLength };
+  const pendingRows = pending.map(value => {
+    const row = splitNameDetail(value);
+    return { ...row, name: formatName(row.name) };
+  });
+  const rows = rowsWithDetails(names, details);
+  const { names: submitted, nameDetails } = nameFields([...rows, ...pendingRows]);
+  const count = rows.length + pendingRows.length;
+  return { names, pending, rows, pendingRows, nameDetails, submitted, count, invalid: count > maxOrderNames || submitted.length > maxOrderNamesLength };
 }
 
 export function hasStudentNamePlacement(draft: DesignDraft) {

@@ -5,12 +5,21 @@ import * as T from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { PieceIcon } from "./piece-icon";
-import { circumference, drawCupFace, fold, outerHeight, printAngle, printStart, printStrip, radius, sheetHeight, sheetWidth } from "@/lib/print-layout";
+import { createCupHardware } from "./cup-hardware";
+import { drawCupFace, fold, outerHeight, printAngle, printStart, printStrip, radius, sheetHeight, sheetWidth } from "@/lib/print-layout";
 
 // All lengths are in centimetres. Angles start at +Z; the handle sits at -X.
 const halfHeight = outerHeight / 2;
 const faceWidth = 164;
 const faceHeight = Math.round(faceWidth * outerHeight / (2 * radius));
+const cupViews = [
+  { label: "Frente", position: [0, 3.5, 45] },
+  { label: "Dorso", position: [0, 3.5, -45] },
+  { label: "Manija", position: [-45, 0, 0] },
+  { label: "Interior", position: [0, 45, .18] },
+  { label: "Base", position: [0, -45, .18] },
+] as const;
+type CupPosition = readonly [number, number, number];
 
 function foldedSheet() {
   // Trace the lower return, exterior and upper return. The V coordinate is
@@ -82,7 +91,7 @@ export default function CupViewer({ subscribe, trimmedArtwork = false, collapseL
     setExpanded(full);
     toggle.current?.focus({ preventScroll: true });
   }
-  const sceneAPI = useRef<{ face: (back: boolean) => void; setExpanded: (full: boolean) => void; zoom: (factor: number) => void; fit: () => void } | null>(null);
+  const sceneAPI = useRef<{ view: (position: CupPosition) => void; setExpanded: (full: boolean) => void; zoom: (factor: number) => void; fit: () => void } | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const front = useRef<HTMLCanvasElement>(null);
   const back = useRef<HTMLCanvasElement>(null);
@@ -111,7 +120,7 @@ export default function CupViewer({ subscribe, trimmedArtwork = false, collapseL
     panel.appendChild(renderer.domElement);
     const scene = new T.Scene();
     const camera = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, 200);
-    camera.position.set(0, 5, 45);
+    camera.position.set(...cupViews[0].position);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enablePan = false;
     controls.enableZoom = false;
@@ -123,85 +132,9 @@ export default function CupViewer({ subscribe, trimmedArtwork = false, collapseL
     generator.dispose();
     const relief = embossing();
     const ink = new T.MeshStandardMaterial({ roughness: 0.42, metalness: 0.18, normalMap: relief, normalScale: new T.Vector2(.48, .48) });
-    const steel = new T.MeshStandardMaterial({ color: 0xd9dbde, roughness: 0.22, metalness: 0.94 });
-    const shell = steel.clone();
-    shell.side = T.DoubleSide;
-    shell.normalMap = relief.clone();
-    shell.normalMap.repeat.set(68 * circumference / sheetWidth, 53 * outerHeight / sheetHeight);
-    shell.normalScale.set(.75, .75);
-    const add = (geometry: T.BufferGeometry, material: T.Material) => {
-      const part = new T.Mesh(geometry, material);
-      scene.add(part);
-      return part;
-    };
-    add(foldedSheet(), ink);
-    add(new T.CylinderGeometry(radius - .09, radius - .09, outerHeight, 160, 1, true), shell);
-    add(new T.CylinderGeometry(radius - .09, radius - .09, .12, 160), steel).position.y = -halfHeight + fold;
-    const plastic = new T.MeshStandardMaterial({ color: 0x171719, roughness: .62, metalness: 0 });
-    const lipY = halfHeight - .12;
-    const floorY = -halfHeight + fold + .24;
-    // Revolve the rounded lip, inner wall and floor as one open drinking cup.
-    const liner = [
-      new T.Vector2(radius - .18, lipY - .12),
-      new T.Vector2(radius - .18, lipY),
-      new T.Vector2(radius - .24, lipY + .045),
-      new T.Vector2(radius - .30, lipY),
-      new T.Vector2(radius - .32, lipY - .12),
-      new T.Vector2(radius - .48, floorY + .28),
-      new T.Vector2(radius - .55, floorY + .08),
-      new T.Vector2(radius - .72, floorY),
-      new T.Vector2(0, floorY),
-    ];
-    add(new T.LatheGeometry(liner, 160), plastic);
-    for (const y of [-halfHeight, halfHeight]) {
-      const rim = add(new T.TorusGeometry(radius - .10, .07, 12, 160), steel);
-      rim.rotation.x = Math.PI / 2;
-      rim.position.y = y;
-    }
-    const handle = [[-radius + .1, 6], [-7, 5.6], [-7.6, 4.5], [-7.8, 0], [-7, -3], [-radius + .1, -5.3]];
-    const curve = new T.CatmullRomCurve3(handle.map(([x, y]) => new T.Vector3(x, y, 0)));
-    // The grip is a bent flat strip with its broad face toward the handle seam.
-    const strip = new T.Shape();
-    const edge = (t: number, side: number) => {
-      const p = curve.getPoint(t), tangent = curve.getTangent(t);
-      return new T.Vector2(p.x - side * .055 * tangent.y, p.y + side * .055 * tangent.x);
-    };
-    const outline = Array.from({length: 61}, (_, i) => edge(i / 60, 1))
-      .concat(Array.from({length: 61}, (_, i) => edge(1 - i / 60, -1)));
-    strip.setFromPoints(outline);
-    strip.closePath();
-    add(new T.ExtrudeGeometry(strip, {depth: 1.5, bevelEnabled: false}), steel).position.z = -.75;
-    const rivets = new T.InstancedMesh(new T.SphereGeometry(.19, 16, 10), steel, 4);
-    const rivetTransform = new T.Object3D();
-    rivetTransform.scale.set(.45, 1, 1);
-    let rivetIndex = 0;
-    for (const y of [6, -5.3]) {
-      add(new T.BoxGeometry(.14, 1.3, 1.55), steel).position.set(-radius, y, 0);
-      for (const z of [-.48, .48]) {
-        rivetTransform.position.set(-radius - .08, y + (y > 0 ? .35 : -.35), z);
-        rivetTransform.updateMatrix();
-        rivets.setMatrixAt(rivetIndex++, rivetTransform.matrix);
-      }
-    }
-    scene.add(rivets);
-    // Metal comb resting alongside the cup, with a sleeve around the tines.
-    const scraper = new T.Group();
-    scraper.rotation.z = .14;
-    const tines = new T.InstancedMesh(new T.CylinderGeometry(.055, .055, 12, 10), steel, 7);
-    const translation = new T.Matrix4();
-    for (let i = 0; i < tines.count; i++) {
-      tines.setMatrixAt(i, translation.makeTranslation((i - 3) * .12, 4, 0));
-    }
-    scraper.add(tines);
-    const grip = new T.Mesh(new T.CylinderGeometry(.47, .47, 9, 24), steel);
-    grip.scale.z = .50;
-    grip.position.y = -6.35;
-    scraper.add(grip);
-    // Keep the entire tilted comb outside the tangent plane of the printed wall.
-    const scraperClearance = .3; // centimetres
-    const innerEdge = new T.Box3().setFromObject(scraper, true).max.x;
-    scraper.position.set(-radius - scraperClearance - innerEdge, 0, 1.6);
-    scene.add(scraper);
+    const wrapGeometry = foldedSheet();
+    const hardware = createCupHardware(relief);
+    scene.add(new T.Mesh(wrapGeometry, ink), hardware.group);
     const bounds = new T.Box3().setFromObject(scene, true);
     const sphere = bounds.getBoundingSphere(new T.Sphere());
     const halfSize = bounds.getSize(new T.Vector3()).multiplyScalar(.5);
@@ -256,7 +189,7 @@ export default function CupViewer({ subscribe, trimmedArtwork = false, collapseL
           const v = new T.Vector3().setFromMatrixColumn(camera.matrixWorld, axis);
           return Math.abs(v.x) * halfSize.x + Math.abs(v.y) * halfSize.y + Math.abs(v.z) * halfSize.z;
         };
-        const availableHeight = Math.max(h * .55, h - 120);
+        const availableHeight = Math.max(h * .55, h - 140);
         camera.top = Math.max(projectedHalfSize(1) * h / availableHeight, projectedHalfSize(0) / (.90 * aspect));
       } else camera.top = sphere.radius * 1.1 / Math.min(1, aspect);
       camera.bottom = -camera.top;
@@ -297,7 +230,12 @@ export default function CupViewer({ subscribe, trimmedArtwork = false, collapseL
         render();
       },
       fit() { camera.zoom = 1; frame(); },
-      face(back) { camera.position.set(0, 5, back ? -45 : 45).add(controls.target); controls.update(); render(); }
+      view(position) {
+        camera.position.set(...position).add(controls.target);
+        controls.update();
+        camera.zoom = 1;
+        frame();
+      },
     };
     return () => {
       sceneAPI.current = null;
@@ -306,11 +244,9 @@ export default function CupViewer({ subscribe, trimmedArtwork = false, collapseL
       visibility.disconnect();
       cancelAnimationFrame(frameId);
       controls.dispose();
-      rivets.dispose();
-      tines.dispose();
-      scene.traverse(part => { if (part instanceof T.Mesh) part.geometry.dispose(); });
-      for (const resource of [ink, steel, plastic, shell, relief, wrap, lighting, renderer]) resource.dispose();
-      shell.normalMap?.dispose();
+      wrapGeometry.dispose();
+      hardware.dispose();
+      for (const resource of [ink, relief, wrap, lighting, renderer]) resource.dispose();
       renderer.domElement.remove();
     };
   }, [subscribe, trimmedArtwork]);
@@ -329,10 +265,16 @@ export default function CupViewer({ subscribe, trimmedArtwork = false, collapseL
         title={expanded ? collapseLabel : "Ampliar vista del vaso"} onClick={() => changeView(!expanded)}>
         <PieceIcon name={expanded ? "Cerrar" : "Ampliar"} />
       </button>
-      {expanded && !unavailable && <div className="cup-zoom" role="group" aria-label="Zoom del vaso">
-        <button type="button" aria-label="Alejar vaso" onClick={() => sceneAPI.current?.zoom(.8)}>−</button>
-        <button type="button" onClick={() => sceneAPI.current?.fit()}>Ajustar</button>
-        <button type="button" aria-label="Acercar vaso" onClick={() => sceneAPI.current?.zoom(1.25)}>+</button>
+      {expanded && !unavailable && <div className="cup-zoom">
+        <div role="group" aria-label="Ángulos del vaso">
+          {cupViews.map(({ label, position }) => <button key={label} type="button"
+            onClick={() => sceneAPI.current?.view(position)}>{label}</button>)}
+        </div>
+        <div role="group" aria-label="Zoom del vaso">
+          <button type="button" aria-label="Alejar vaso" onClick={() => sceneAPI.current?.zoom(.8)}>−</button>
+          <button type="button" onClick={() => sceneAPI.current?.fit()}>Ajustar</button>
+          <button type="button" aria-label="Acercar vaso" onClick={() => sceneAPI.current?.zoom(1.25)}>+</button>
+        </div>
       </div>}
     </dialog>
     {!unavailable &&
@@ -345,7 +287,6 @@ function CupFace({ side, canvasRef }: { side: "front" | "back"; canvasRef: RefOb
   return <figure className={`physical-preview ${side}`} aria-label={`Previsualización del ${label.toLowerCase()}`}>
     <div className="cup-hardware">
       <div className="metal-handle" aria-hidden="true" />
-      <div className="metal-leg" aria-hidden="true" />
       <div className="cup-vessel">
         <canvas ref={canvasRef} className="cup-texture" width={faceWidth} height={faceHeight} aria-hidden="true" />
         <div className="cup-dimples" aria-hidden="true" />

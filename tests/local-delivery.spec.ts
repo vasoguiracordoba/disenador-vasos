@@ -140,8 +140,17 @@ test("ubica el nombre del alumno y permite preparar sin él", { tag: "@student-n
   await expect(order.getByRole("alert")).toContainText("400 nombres");
   await listEntry.fill("1- Gaston\n2-martin; • SoFíA\t 4. María José");
   await addNames.click();
-  await expect(order.getByRole("list",{name:"Nombres cargados"}).getByRole("listitem"))
+  await expect(order.getByRole("list",{name:"Nombres cargados"}).locator(".order-name-preview"))
     .toHaveText(["Gaston","Martin","Sofía","María José"]);
+  const quantity = order.getByLabel("Cantidad de vasos");
+  await expect(quantity).toHaveValue("4");
+  await quantity.fill("6");
+  await listEntry.fill("Valentina");
+  await addNames.click();
+  await expect(quantity).toHaveValue("6");
+  await expect(quantity).toHaveAttribute("min", "5");
+  await order.getByRole("button", { name: "Quitar a Valentina" }).click();
+  await expect(quantity).toHaveValue("6");
   await order.getByRole("button",{name:"Volver al diseño"}).click();
   await page.getByRole("button",{name:"Eliminar pieza"}).click();
   const removal=page.getByRole("dialog",{name:"¿Quitar el nombre del alumno?"});
@@ -173,10 +182,13 @@ test("ubica el nombre del alumno y permite preparar sin él", { tag: "@student-n
   await placement.getByLabel("Nombre de ejemplo").fill("Valentina");
   await placement.getByRole("button",{name:"Colocar nombre"}).click();
   await prepare.click();
-  await expect(order.getByLabel("Cantidad de vasos")).toHaveAttribute("min","4");
-  await expect(confirm).toBeDisabled();
-  await order.getByLabel("Cantidad de vasos").fill("5");
+  await expect(quantity).toHaveAttribute("min","4");
+  await expect(quantity).toHaveValue("6");
   await order.getByRole("checkbox", {name:"Acepto la política de privacidad"}).check();
+  await quantity.fill("3");
+  await expect(quantity).toHaveAttribute("aria-invalid", "true");
+  await expect(confirm).toBeDisabled();
+  await quantity.fill("4");
   await expect(confirm).toBeEnabled();
 });
 
@@ -540,7 +552,7 @@ test("abre la muestra y guarda una revisión del equipo",async({page,request})=>
   await names.fill("mARía, jose maria");
   await names.press("Enter");
   await page.getByRole("button",{name:"Quitar a María"}).click();
-  await expect(page.getByRole("list",{name:"Nombres cargados"})).toHaveText("Jose Maria");
+  await expect(page.getByRole("list",{name:"Nombres cargados"}).locator(".order-name-preview")).toHaveText("Jose Maria");
   await designTab.click();
   await expect(status).toHaveValue("solicitado");
   await expect(status.locator('option[value="en_produccion"]')).toHaveCount(0);
@@ -575,7 +587,7 @@ test("abre la muestra y guarda una revisión del equipo",async({page,request})=>
   await expect(status).toHaveValue("en_revision");
   await expect(quantity).toHaveValue("12");
   await page.locator("summary").filter({hasText:"Nombres para los vasos"}).click();
-  await expect(page.getByRole("list",{name:"Nombres cargados"})).toHaveText("Jose Maria");
+  await expect(page.getByRole("list",{name:"Nombres cargados"}).locator(".order-name-preview")).toHaveText("Jose Maria");
 });
 
 test("pagina de a diez y ordena por última edición en una pantalla angosta",async({page})=>{

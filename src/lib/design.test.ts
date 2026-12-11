@@ -1,3 +1,4 @@
+import { orderNamesDraft } from "./design";
 import { describe, expect, it } from "vitest";
 import { createDefaultDraft, getNames, hasStudentNamePlacement, isContactComplete, orderedPieces, parseStoredDraft, publicArtworkSchema } from "./design";
 import { contactPhoneFields, internationalContactPhone, queryContactPhoneFields } from "./contact-phone";
@@ -72,4 +73,15 @@ describe("design draft", () => {
     expect(queryContactPhoneFields("5493515550123")).toEqual({ country: "AR", number: "93515550123" });
     expect(queryContactPhoneFields("3515550123")).toEqual({ country: "AR", number: "3515550123" });
   });
+});
+
+
+it("mantiene detalles individuales al pegar una lista que repite nombres", () => {
+  const names = orderNamesDraft([], "1- ⚽mariano\n2- mariano 💜\n3- Ana Paula");
+  expect(names.submitted).toBe("Mariano\nMariano\nAna Paula");
+  expect(names.nameDetails).toEqual([
+    { kind: "emoji", position: "before", symbol: "⚽" },
+    { kind: "emoji", position: "after", symbol: "💜" },
+    null,
+  ]);
 });
